@@ -25,9 +25,10 @@ import os
 import re
 import statistics
 import sys
+import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from brain import Brain, topic_hash
 from config import CFG, Config
@@ -72,6 +73,127 @@ LISTICLE_HINTS = (
     "top 10", "top 5", "top 3", "reasons", "facts", "tips", "tutorial",
     "review", "recipe", "unboxing", "how to",
 )
+
+# media.py logs and swallows yt-dlp failures, including YouTube's bot check, so
+# a scout pass must watch the media logger as well as catch raised exceptions.
+# One detection is enough to stop every remaining yt-dlp call in that pass.
+YOUTUBE_BOT_MARKERS = (
+    "sign in to confirm you're not a bot",
+    "sign in to confirm you are not a bot",
+    "confirm you're not a robot",
+    "unusual traffic",
+    "captcha",
+)
+# media.py uses a 20s yt-dlp socket timeout; a fast cloud pass must not inherit
+# it. One bounded search is enough for snippets, then News/Reddit carry on.
+YOUTUBE_FAST_TIMEOUT_SECONDS = 2.0
+
+
+def _is_bot_check(error: BaseException | str | None) -> bool:
+    text = str(error or "").lower()
+    return any(marker in text for marker in YOUTUBE_BOT_MARKERS)
+
+
+class _ScoutPass:
+    """Per-pass YouTube budget shared by every scout helper.
+
+    ``snippet_only`` skips per-video enrichment, transcripts and trending.
+    ``ytdlp_blocked`` additionally skips YouTube searches after a bot check,
+    since another search from the same cloud IP would hit the same wall.
+    """
+
+    def __init__(self, config: Config) -> None:
+        self.snippet_only = bool(getattr(config, "low_memory_mode", False))
+        self.ytdlp_blocked = False
+
+    def mark_bot_check(self, error: BaseException | str | None = None) -> None:
+        first_detection = not self.ytdlp_blocked
+        self.snippet_only = True
+        self.ytdlp_blocked = True
+        if first_detection:
+            log.warning("YouTube bot check detected; using snippet-only scout for this pass")
+
+    def observe(self, error: BaseException | str | None) -> None:
+        if _is_bot_check(error):
+            self.mark_bot_check(error)
+
+
+class _BotCheckLogHandler(logging.Handler):
+    """Observe media.py's swallowed yt-dlp errors without changing log output."""
+
+    def __init__(self, state: _ScoutPass) -> None:
+        super().__init__()
+        self._state = state
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self._state.observe(record.getMessage())
+        except Exception:  # logging handlers must never break the scout
+            pass
+
+
+def _call_ytdlp(
+    state: _ScoutPass | None,
+    fn: Callable[..., Any],
+    *args: Any,
+    fallback: Any = None,
+    timeout: float | None = None,
+    **kwargs: Any,
+) -> Any:
+    """Run one yt-dlp helper, returning ``fallback`` once the pass is blocked.
+
+    ``timeout`` is used only by the fast cloud path: the helper runs on a daemon
+    thread so a stalled cloud-IP request cannot hold the scout past its budget.
+    """
+    empty = fallback() if callable(fallback) else fallback
+    if state is not None and state.ytdlp_blocked:
+        return empty
+
+    name = getattr(fn, "__name__", "yt-dlp")
+
+    def invoke() -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except Exception as exc:
+            if state is not None:
+                state.observe(exc)
+            log.warning("yt-dlp helper %s failed: %s", name, exc)
+            return empty
+
+    if timeout is None:
+        return invoke()
+
+    result: list[Any] = []
+
+    def worker() -> None:
+        result.append(invoke())
+
+    thread = threading.Thread(target=worker, daemon=True, name=f"klipr-{name}")
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        log.warning("yt-dlp helper %s exceeded %.1fs; using fallback", name, timeout)
+        return empty
+    return result[0] if result else empty
+
+
+def _snippet_engagement(title: str, description: str) -> float:
+    """Bounded story-signal strength from a search snippet, not fake view data."""
+    text = f"{title} {description}".lower()
+    hits = sum(1 for signal in STORY_SIGNALS if signal in text)
+    bonus = (0.5 if re.search(r"\d", title) else 0.0) + (0.5 if "?" in title else 0.0)
+    return round(min(4.0, 1.5 + hits * 0.5 + bonus), 2)
+
+
+def _candidate_entry(entry: dict[str, Any], *, snippet_only: bool, min_views: int) -> bool:
+    """Snippet mode keeps story-like results that lack duration/view metadata."""
+    title = str(entry.get("title") or "").strip()
+    description = str(entry.get("description") or "")
+    short = looks_like_short(title, description, int(entry.get("duration_seconds") or 0))
+    if snippet_only:
+        return bool(title) and (short or _snippet_engagement(title, description) >= 2.0)
+    return short and int(entry.get("views") or 0) >= min_views
+
 
 # Dedicated spider feeds. Each entry is ``(search query, niche label)`` and is
 # searched on YouTube newest-first; the niche label also drives mode assignment.
@@ -279,6 +401,7 @@ def scout_channel(
     seen_hashes: set[str],
     config: Config = CFG,
     dry_run: bool = False,
+    state: _ScoutPass | None = None,
 ) -> list[dict[str, Any]]:
     channel_id = channel["channel_id"]
     avg_views = max(1, int(channel.get("avg_views") or config.fallback_avg_views))
@@ -311,8 +434,8 @@ def scout_channel(
         duration = int(info.get("duration_seconds") or 0)
 
         needs_enrichment = (not metadata) or duration <= 0 or views <= 0
-        if needs_enrichment:
-            ytdlp = fetch_ytdlp_info(video_id)
+        if needs_enrichment and not (state and state.snippet_only):
+            ytdlp = _call_ytdlp(state, fetch_ytdlp_info, video_id, fallback=dict)
             if ytdlp:
                 views = views or int(ytdlp.get("views") or 0)
                 title = title if title != "Untitled" else ytdlp.get("title", title)
@@ -326,9 +449,14 @@ def scout_channel(
             continue
 
         transcript = ""
-        if not dry_run:
-            transcript = fetch_transcript(
-                video_id, config.temp_dir / "transcripts", config
+        if not dry_run and not (state and state.snippet_only):
+            transcript = _call_ytdlp(
+                state,
+                fetch_transcript,
+                video_id,
+                config.temp_dir / "transcripts",
+                config,
+                fallback=str,
             )
 
         created = _record(
@@ -365,38 +493,63 @@ def _scout_ytdlp_entries(
     niche: str,
     config: Config = CFG,
     dry_run: bool = False,
+    state: _ScoutPass | None = None,
 ) -> list[dict[str, Any]]:
-    """Enrich a fresh yt-dlp pool, compute real breakout velocity, then queue.
+    """Queue fresh YouTube results using either real velocity or snippets.
 
-    Flat search entries carry views/duration but no upload age. Only the most
-    viewed candidates are enriched with a metadata lookup so the spider stays
-    fast, and age is required before a candidate can be scored — no invented
-    velocity numbers.
+    Normal passes enrich the most viewed entries with a metadata lookup and
+    require upload age before claiming a breakout. Low-memory or bot-blocked
+    passes skip every per-video yt-dlp call and score the search snippet itself;
+    the bounded snippet engagement is an explicit proxy, not invented views.
     """
     if not entries:
         return []
 
+    snippet_only = bool(state and state.snippet_only)
     existing = db.existing_source_ids([entry["video_id"] for entry in entries])
     min_views = max(1, int(getattr(config, "scout_min_views", 50)))
     pool = [
         entry
         for entry in entries
         if entry["video_id"] not in existing
-        and looks_like_short(
-            str(entry.get("title") or ""),
-            str(entry.get("description") or ""),
-            int(entry.get("duration_seconds") or 0),
-        )
-        and int(entry.get("views") or 0) >= min_views
+        and _candidate_entry(entry, snippet_only=snippet_only, min_views=min_views)
     ]
     if not pool:
         return []
 
     pool.sort(key=lambda entry: int(entry.get("views") or 0), reverse=True)
+    inserted: list[dict[str, Any]] = []
+
+    if snippet_only:
+        log.info("Snippet-only YouTube pass · scoring %s result(s) without yt-dlp", len(pool))
+        for entry in pool[: max(1, min(len(pool), 12))]:
+            title = str(entry.get("title") or "").strip() or "Untitled"
+            description = str(entry.get("description") or "")
+            created = _record(
+                db,
+                brain,
+                seen_hashes,
+                {
+                    "source_video_id": entry["video_id"],
+                    "title": truncate(title, 240),
+                    "transcript": truncate(description, 3000) or None,
+                    "views": int(entry.get("views") or 0),
+                    "velocity_multiplier": _snippet_engagement(title, description),
+                    "source_type": "youtube",
+                },
+                niche,
+                dry_run,
+                config,
+            )
+            if created:
+                inserted.append(created)
+            time.sleep(0.05)
+        return inserted
+
     enrich_limit = max(1, int(getattr(config, "scout_enrich_limit", 5)))
     enriched: list[dict[str, Any]] = []
     for entry in pool[:enrich_limit]:
-        info = fetch_ytdlp_info(entry["video_id"])
+        info = _call_ytdlp(state, fetch_ytdlp_info, entry["video_id"], fallback=dict)
         merged = {**entry}
         for key, value in info.items():
             if value:
@@ -427,7 +580,6 @@ def _scout_ytdlp_entries(
     )
     threshold = float(getattr(config, "scout_velocity_threshold", 2.0) or 2.0)
 
-    inserted: list[dict[str, Any]] = []
     for entry in fresh:
         views = int(entry.get("views") or 0)
         age_hours = _age_hours(int(entry.get("published_ts") or 0), now)
@@ -439,9 +591,14 @@ def _scout_ytdlp_entries(
         video_id = entry["video_id"]
         title = str(entry.get("title") or "Untitled")
         transcript = ""
-        if not dry_run:
-            transcript = fetch_transcript(
-                video_id, config.temp_dir / "transcripts", config
+        if not dry_run and not (state and state.snippet_only):
+            transcript = _call_ytdlp(
+                state,
+                fetch_transcript,
+                video_id,
+                config.temp_dir / "transcripts",
+                config,
+                fallback=str,
             )
 
         log.info(
@@ -478,19 +635,29 @@ def scout_youtube_search(
     query: str,
     config: Config = CFG,
     dry_run: bool = False,
+    state: _ScoutPass | None = None,
 ) -> list[dict[str, Any]]:
     """Newest-first keyword search, used for each niche and the story feeds."""
-    limit = max(2, int(getattr(config, "scout_search_limit", 8)))
-    try:
-        entries = search_youtube(query, limit=limit, sort="date")
-    except Exception as exc:
-        log.warning("YouTube search failed for %r: %s", query, exc)
+    if state and state.ytdlp_blocked:
         return []
+    limit = max(2, int(getattr(config, "scout_search_limit", 8)))
+    if state and state.snippet_only:
+        # One short search is enough for snippets; more calls are pure bot risk.
+        limit = min(limit, 5)
+    entries = _call_ytdlp(
+        state,
+        search_youtube,
+        query,
+        limit=limit,
+        sort="date",
+        fallback=list,
+        timeout=YOUTUBE_FAST_TIMEOUT_SECONDS if state and state.snippet_only else None,
+    )
     if not entries:
         return []
     log.info("Search %-18s %s fresh result(s) · %s", niche, len(entries), truncate(query, 48))
     return _scout_ytdlp_entries(
-        db, brain, seen_hashes, entries, niche, config, dry_run
+        db, brain, seen_hashes, entries, niche, config, dry_run, state
     )
 
 
@@ -500,19 +667,20 @@ def scout_trending(
     seen_hashes: set[str],
     config: Config = CFG,
     dry_run: bool = False,
+    state: _ScoutPass | None = None,
 ) -> list[dict[str, Any]]:
     """Region-aware YouTube trending pool, filtered through breakout math."""
-    region = str(getattr(config, "scout_trending_region", "IN") or "IN")
-    try:
-        entries = fetch_youtube_trending(region, limit=25)
-    except Exception as exc:
-        log.warning("YouTube trending failed: %s", exc)
+    if state and state.snippet_only:
         return []
+    region = str(getattr(config, "scout_trending_region", "IN") or "IN")
+    entries = _call_ytdlp(
+        state, fetch_youtube_trending, region, limit=25, fallback=list
+    )
     if not entries:
         return []
     log.info("Trending %s · %s result(s)", region, len(entries))
     return _scout_ytdlp_entries(
-        db, brain, seen_hashes, entries, "trending", config, dry_run
+        db, brain, seen_hashes, entries, "trending", config, dry_run, state
     )
 
 
@@ -732,78 +900,101 @@ def scout_once(
     dry_run: bool = False,
     niche: str | None = None,
 ) -> list[dict[str, Any]]:
-    db = db or Database(config)
-    channels = db.get_active_channels()
-    brain = Brain(db)
-    seen_hashes: set[str] = set()
+    state = _ScoutPass(config)
+    # media.py logs and swallows yt-dlp errors, so watch its logger for the
+    # cloud-IP bot check even when every helper returns an empty result.
+    media_log = logging.getLogger("klipr.media")
+    bot_handler = _BotCheckLogHandler(state)
+    media_log.addHandler(bot_handler)
+    try:
+        db = db or Database(config)
+        channels = db.get_active_channels()
+        brain = Brain(db)
+        seen_hashes: set[str] = set()
 
-    if niche:
-        needle = niche.strip().lower()
-        channels = [
-            channel
-            for channel in channels
-            if needle in str(channel.get("niche") or "").lower()
-        ]
-        log.info("Scout Now · niche filter: %s", niche)
+        if niche:
+            needle = niche.strip().lower()
+            channels = [
+                channel
+                for channel in channels
+                if needle in str(channel.get("niche") or "").lower()
+            ]
+            log.info("Scout Now · niche filter: %s", niche)
 
-    if channels:
-        log.info(
-            "Scanning %s YouTube channel(s) · threshold %.1fx",
-            len(channels),
-            config.velocity_threshold,
-        )
-    else:
-        log.warning(
-            "No active YouTube channels for this pass — running spider + News + Reddit."
-        )
+        if state.snippet_only:
+            log.info("Fast cloud scout: search snippets + News + Reddit only")
+        if channels:
+            log.info(
+                "Scanning %s YouTube channel(s) · threshold %.1fx",
+                len(channels),
+                config.velocity_threshold,
+            )
+        else:
+            log.warning(
+                "No active YouTube channels for this pass — running spider + News + Reddit."
+            )
 
-    all_new: list[dict[str, Any]] = []
-    for channel in channels:
+        all_new: list[dict[str, Any]] = []
+        if state.snippet_only:
+            log.info("Fast cloud scout: skipping channel enrichment")
+        else:
+            for channel in channels:
+                all_new.extend(
+                    scout_channel(db, channel, brain, seen_hashes, config, dry_run, state)
+                )
+                if state.ytdlp_blocked:
+                    break
+
+        # yt-dlp newest-first search per niche + the dedicated story feeds.
+        queries = _spider_queries(channels, config, niche)
+        if state.snippet_only:
+            queries = queries[:1]
+        for search_niche, query in queries:
+            if state.ytdlp_blocked:
+                log.info("Skipping remaining YouTube searches after bot check")
+                break
+            all_new.extend(
+                scout_youtube_search(
+                    db, brain, seen_hashes, search_niche, query, config, dry_run, state
+                )
+            )
+
+        # Trending is global and yt-dlp-backed; skip on filtered/fast passes.
+        if not niche and not state.snippet_only:
+            all_new.extend(scout_trending(db, brain, seen_hashes, config, dry_run, state))
+
         all_new.extend(
-            scout_channel(db, channel, brain, seen_hashes, config, dry_run)
+            scout_news(
+                db, brain, seen_hashes, channels, config, dry_run, niche_filter=niche
+            )
         )
-
-    # yt-dlp newest-first search per niche + the dedicated story feeds.
-    for search_niche, query in _spider_queries(channels, config, niche):
         all_new.extend(
-            scout_youtube_search(
-                db, brain, seen_hashes, search_niche, query, config, dry_run
+            scout_reddit(
+                db, brain, seen_hashes, config, dry_run, niche_filter=niche
             )
         )
 
-    # Trending is a global signal; skip it when the user filters one niche.
-    if not niche:
-        all_new.extend(scout_trending(db, brain, seen_hashes, config, dry_run))
-
-    all_new.extend(
-        scout_news(
-            db, brain, seen_hashes, channels, config, dry_run, niche_filter=niche
+        picked = sum(1 for idea in all_new if idea.get("status") == "queued")
+        duplicates = sum(
+            1 for idea in all_new if idea.get("skip_reason") == "Duplicate topic"
         )
-    )
-    all_new.extend(
-        scout_reddit(
-            db, brain, seen_hashes, config, dry_run, niche_filter=niche
+        low_score = sum(
+            1
+            for idea in all_new
+            if str(idea.get("skip_reason") or "").startswith("Low story score")
         )
-    )
 
-    picked = sum(1 for idea in all_new if idea.get("status") == "queued")
-    duplicates = sum(
-        1 for idea in all_new if idea.get("skip_reason") == "Duplicate topic"
-    )
-    low_score = sum(
-        1
-        for idea in all_new
-        if str(idea.get("skip_reason") or "").startswith("Low story score")
-    )
-
-    # Stage 2 — deep discovery is wide, but only the top 4–5 stories survive.
-    top = curate_daily_top(db, config, dry_run=dry_run)
-    log.info(
-        "Scout funnel: %s scanned → %s queued → top %s shortlisted "
-        "(duplicates %s, low score %s)",
-        len(all_new), picked, len(top), duplicates, low_score,
-    )
-    return all_new
+        # Stage 2 — deep discovery is wide, but only the top 4–5 stories survive.
+        top = curate_daily_top(db, config, dry_run=dry_run)
+        log.info(
+            "Scout funnel: %s scanned → %s queued → top %s shortlisted "
+            "(duplicates %s, low score %s)",
+            len(all_new), picked, len(top), duplicates, low_score,
+        )
+        return all_new
+    finally:
+        media_log.removeHandler(bot_handler)
+        bot_handler.close()
 
 
 def main() -> int:

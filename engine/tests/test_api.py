@@ -1,4 +1,5 @@
 from __future__ import annotations
+import http.client
 import json
 import sys
 import threading
@@ -33,6 +34,24 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(result["ideas"][0]["title"],"नई कहानी")
         result=requests.post(self.url+"/produce",json={"idea_id":21},timeout=5).json()
         self.assertEqual((result["idea_id"],result["draft_status"]),(21,"waiting_ok"))
+    def test_head_and_root_healthcheck(self):
+        root = requests.get(self.url+"/",timeout=5)
+        self.assertEqual(root.status_code,200)
+        self.assertEqual(root.json(),{"status":"ok","service":"klipr-engine"})
+        for path in ("/health","/"):
+            head=requests.head(self.url+path,timeout=5)
+            get=requests.get(self.url+path,timeout=5)
+            self.assertEqual(head.status_code,200)
+            self.assertEqual(head.headers["Content-Length"],get.headers["Content-Length"])
+            self.assertEqual(head.headers["Content-Type"],"application/json; charset=utf-8")
+            self.assertEqual(head.headers["Access-Control-Allow-Origin"],"*")
+            self.assertIn("HEAD",head.headers["Access-Control-Allow-Methods"])
+        connection=http.client.HTTPConnection("127.0.0.1",self.server.server_port,timeout=5)
+        connection.request("HEAD","/health")
+        response=connection.getresponse()
+        self.assertEqual(response.status,200)
+        self.assertEqual(response.read(),b"")
+        connection.close()
     def test_invalid_ids_and_json(self):
         for body in ({"idea_id":0},{"idea_id":True},{"idea_id":"1"},[],None):
             response=requests.post(self.url+"/produce",data=json.dumps(body),timeout=5)

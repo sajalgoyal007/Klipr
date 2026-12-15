@@ -6,8 +6,11 @@ Run:
 
 Endpoints (127.0.0.1:8001):
   GET  /health
-  POST /scout    {"":""}  -> runs scout_once()
-  POST /produce  {"idea_id":123?} -> produces top queued idea (or given id)
+  HEAD /health
+  GET  /          -> lightweight liveness probe for UptimeRobot
+  HEAD /          -> same headers as GET /, with no body
+  POST /scout     {"":""}  -> runs scout_once()
+  POST /produce   {"idea_id":123?} -> produces top queued idea (or given id)
 
 Autopilot (background, same process):
   AUTOPILOT_ENABLED=true
@@ -122,16 +125,20 @@ class StudioHandler(BaseHTTPRequestHandler):
 
     def _cors(self) -> None:
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
 
-    def _reply(self, status: int, body: dict[str, Any]) -> None:
+    def _reply(self, status: int, body: dict[str, Any], *, head: bool = False) -> None:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self._cors()
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        # HEAD keeps the exact GET headers (including the would-be body length)
+        # but writes no payload, which is what monitors such as UptimeRobot send.
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
+        if head:
+            return
         try:
             self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError):
@@ -146,11 +153,29 @@ class StudioHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args: Any) -> None:
         log.info("%s - %s", self.address_string(), fmt % args)
 
+    def _health_body(self, path: str) -> dict[str, Any]:
+        if path == "/health":
+            return {
+                "status": "ok",
+                "service": "klipr",
+                "busy": self.server.job_lock.locked(),
+                "autopilot": bool(
+                    self.server.autopilot_thread and self.server.autopilot_thread.is_alive()
+                ),
+            }
+        return {"status": "ok", "service": "klipr-engine"}
+
+    def _route_health(self, *, head: bool) -> None:
+        path = urlsplit(self.path).path
+        if path not in {"/health", "/"}:
+            return self._reply(404, {"error": "Not found"}, head=head)
+        self._reply(200, self._health_body(path), head=head)
+
     def do_GET(self) -> None:
-        if urlsplit(self.path).path != "/health":
-            return self._reply(404, {"error": "Not found"})
-        self._reply(200, {"status": "ok", "service": "klipr", "busy": self.server.job_lock.locked(),
-                          "autopilot": bool(self.server.autopilot_thread and self.server.autopilot_thread.is_alive())})
+        self._route_health(head=False)
+
+    def do_HEAD(self) -> None:
+        self._route_health(head=True)
 
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
