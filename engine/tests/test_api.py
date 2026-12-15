@@ -1,0 +1,64 @@
+from __future__ import annotations
+import json
+import sys
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch, Mock
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+import requests
+from api_server import StudioServer, StudioService
+
+
+class FakeService:
+    def scout(self):
+        return {"status":"ok","ideas":[{"id":17,"title":"नई कहानी"}],"count":1}
+    def produce(self,idea_id=None):
+        return {"status":"ok","idea_id":idea_id or 17,"draft_status":"waiting_ok","mp4_path":"C:/clips/story.mp4"}
+
+
+class ApiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server=StudioServer(("127.0.0.1",0),FakeService())
+        cls.thread=threading.Thread(target=cls.server.serve_forever,daemon=True);cls.thread.start()
+        cls.url=f"http://127.0.0.1:{cls.server.server_port}"
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown();cls.server.server_close();cls.thread.join()
+    def test_http_scout_produce_and_health(self):
+        self.assertEqual(requests.get(self.url+"/health",timeout=5).status_code,200)
+        result=requests.post(self.url+"/scout",json={},timeout=5).json()
+        self.assertEqual(result["ideas"][0]["title"],"नई कहानी")
+        result=requests.post(self.url+"/produce",json={"idea_id":21},timeout=5).json()
+        self.assertEqual((result["idea_id"],result["draft_status"]),(21,"waiting_ok"))
+    def test_invalid_ids_and_json(self):
+        for body in ({"idea_id":0},{"idea_id":True},{"idea_id":"1"},[],None):
+            response=requests.post(self.url+"/produce",data=json.dumps(body),timeout=5)
+            self.assertEqual(response.status_code,400)
+        self.assertEqual(requests.post(self.url+"/produce",data="{",timeout=5).status_code,400)
+    def test_busy_health_and_conflict(self):
+        self.server.job_lock.acquire()
+        try:
+            self.assertTrue(requests.get(self.url+"/health",timeout=5).json()["busy"])
+            self.assertEqual(requests.post(self.url+"/produce",json={},timeout=5).status_code,409)
+        finally:self.server.job_lock.release()
+    def test_job_failure_releases_lock(self):
+        with patch.object(self.server.service,"produce",side_effect=RuntimeError("bad job")):
+            self.assertEqual(requests.post(self.url+"/produce",json={},timeout=5).status_code,500)
+        self.assertFalse(self.server.job_lock.locked())
+        self.assertEqual(requests.post(self.url+"/produce",json={},timeout=5).status_code,200)
+    def test_service_uses_ranked_queue_and_returns_archive(self):
+        db=Mock();db.get_top_queued_ideas.return_value=[{"id":91}];db.get_idea.return_value={"status":"queued"}
+        producer=Mock();producer.run.return_value={"id":4,"status":"waiting_ok","mp4_path":"C:/out/91.mp4"}
+        with patch("db.Database",return_value=db), patch("producer.Producer",return_value=producer):
+            result=StudioService().produce()
+        producer.run.assert_called_once_with(91)
+        self.assertEqual(result["mp4_path"],"C:/out/91.mp4")
+    def test_empty_queue_returns_idle(self):
+        db=Mock();db.get_top_queued_ideas.return_value=[]
+        with patch("db.Database",return_value=db):self.assertEqual(StudioService().produce()["status"],"idle")
+
+
+if __name__=="__main__":unittest.main()

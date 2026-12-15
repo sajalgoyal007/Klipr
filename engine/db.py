@@ -1,0 +1,358 @@
+"""Thin, typed wrapper around Supabase for the Klipr engine.
+
+Only the service role key is used (server-side). All schema access is funneled
+through this module so the pipeline stages stay free of SQL/PostgREST details.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Iterable
+
+from supabase import Client, create_client
+
+from config import CFG, Config
+from utils import utc_now
+
+log = logging.getLogger("klipr.db")
+
+DEFAULT_SETTINGS: dict[str, Any] = {
+    "id": 1,
+    "mode": "ask_first",
+    "daily_limit": 2,
+    "posting_slots": ["10:00", "13:00", "16:30", "19:30", "22:00"],
+    "youtube_connected": False,
+    "youtube_tokens": {},
+    "video_mode": "cinematic",
+}
+
+DRAFT_BUCKET = "drafts"
+
+
+class Database:
+    """Small repository layer over the four Klipr tables + storage."""
+
+    def __init__(self, config: Config = CFG) -> None:
+        config.require_supabase()
+        self.cfg = config
+        self.client: Client = create_client(config.supabase_url, config.supabase_service_key)
+
+    # ------------------------------------------------------------------ settings
+    def get_settings(self) -> dict[str, Any]:
+        rows = self.client.table("settings").select("*").eq("id", 1).limit(1).execute().data
+        if not rows:
+            inserted = self.client.table("settings").insert({"id": 1}).execute().data
+            return {**DEFAULT_SETTINGS, **(inserted[0] if inserted else {})}
+        return {**DEFAULT_SETTINGS, **rows[0]}
+
+    def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
+        allowed = {
+            "mode", "daily_limit", "posting_slots", "youtube_connected",
+            "youtube_tokens", "video_mode",
+        }
+        clean = {k: v for k, v in patch.items() if k in allowed}
+        if clean:
+            try:
+                self.client.table("settings").update(clean).eq("id", 1).execute()
+            except Exception as exc:
+                # Older databases may not have migration_v4 yet; keep the rest of
+                # the settings write working instead of failing the whole update.
+                if "video_mode" in str(exc).lower() and "video_mode" in clean:
+                    clean.pop("video_mode", None)
+                    if clean:
+                        self.client.table("settings").update(clean).eq("id", 1).execute()
+                else:
+                    raise
+        return self.get_settings()
+
+    # ------------------------------------------------------------------ channels
+    def get_active_channels(self) -> list[dict[str, Any]]:
+        return (
+            self.client.table("channels_to_watch")
+            .select("*")
+            .eq("active", True)
+            .order("created_at")
+            .execute()
+            .data
+            or []
+        )
+
+    def get_channels(self) -> list[dict[str, Any]]:
+        return (
+            self.client.table("channels_to_watch")
+            .select("*")
+            .order("created_at", desc=True)
+            .execute()
+            .data
+            or []
+        )
+
+    def add_channel(
+        self,
+        channel_id: str,
+        channel_name: str | None = None,
+        niche: str | None = None,
+        avg_views: int | None = None,
+    ) -> dict[str, Any]:
+        payload = {
+            "channel_id": channel_id.strip(),
+            "channel_name": (channel_name or "").strip() or None,
+            "niche": (niche or "").strip() or None,
+            "avg_views": int(avg_views or self.cfg.fallback_avg_views),
+            "active": True,
+        }
+        return (
+            self.client.table("channels_to_watch")
+            .upsert(payload, on_conflict="channel_id")
+            .execute()
+            .data[0]
+        )
+
+    def set_channel_active(self, channel_row_id: int, active: bool) -> None:
+        self.client.table("channels_to_watch").update({"active": active}).eq(
+            "id", channel_row_id
+        ).execute()
+
+    def delete_channel(self, channel_row_id: int) -> None:
+        self.client.table("channels_to_watch").delete().eq("id", channel_row_id).execute()
+
+    # --------------------------------------------------------------------- ideas
+    def existing_source_ids(self, video_ids: Iterable[str]) -> set[str]:
+        ids = list(dict.fromkeys(video_ids))
+        found: set[str] = set()
+        for start in range(0, len(ids), 100):
+            chunk = ids[start : start + 100]
+            rows = (
+                self.client.table("viral_ideas")
+                .select("source_video_id")
+                .in_("source_video_id", chunk)
+                .execute()
+                .data
+                or []
+            )
+            found.update(row["source_video_id"] for row in rows)
+        return found
+
+    def insert_idea(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        try:
+            rows = self.client.table("viral_ideas").insert(payload).execute().data
+            return rows[0] if rows else None
+        except Exception as exc:  # unique violation = already tracked
+            message = str(exc).lower()
+            missing = {
+                key
+                for key in ("story_score", "video_mode")
+                if key in payload and key in message
+            }
+            if missing:
+                # Older databases may not have migration_v3/v4 yet; keep the
+                # scout working without those columns instead of dropping ideas.
+                fallback = {
+                    key: value for key, value in payload.items() if key not in missing
+                }
+                try:
+                    rows = self.client.table("viral_ideas").insert(fallback).execute().data
+                    return rows[0] if rows else None
+                except Exception as retry_exc:
+                    log.info(
+                        "Idea %s not inserted (%s)",
+                        payload.get("source_video_id"), retry_exc,
+                    )
+                    return None
+            log.info("Idea %s not inserted (%s)", payload.get("source_video_id"), exc)
+            return None
+
+    def get_queued_ideas(self, limit: int = 1) -> list[dict[str, Any]]:
+        return (
+            self.client.table("viral_ideas")
+            .select("*")
+            .eq("status", "queued")
+            .order("created_at")
+            .limit(limit)
+            .execute()
+            .data
+            or []
+        )
+
+    def get_top_queued_ideas(self, limit: int = 1, pool: int = 300) -> list[dict[str, Any]]:
+        """Return queued ideas ranked by story score, then velocity.
+
+        Sorting happens in Python so it also works before migration_v3 adds the
+        `story_score` column (rows without it simply fall back to velocity).
+        """
+        rows = self.get_queued_ideas(limit=max(limit, pool))
+        rows.sort(
+            key=lambda row: (
+                int(row.get("story_score") or 0),
+                float(row.get("velocity_multiplier") or 0),
+            ),
+            reverse=True,
+        )
+        return rows[:limit]
+
+    def get_idea(self, idea_id: int) -> dict[str, Any] | None:
+        rows = (
+            self.client.table("viral_ideas").select("*").eq("id", idea_id).limit(1).execute().data
+        )
+        return rows[0] if rows else None
+
+    def set_idea_status(self, idea_id: int, status: str) -> None:
+        self.client.table("viral_ideas").update({"status": status}).eq("id", idea_id).execute()
+
+    def skip_idea(self, idea_id: int, reason: str | None = None) -> None:
+        """Mark an idea as skipped with an optional human-readable reason."""
+        patch: dict[str, Any] = {"status": "skipped"}
+        if reason:
+            patch["skip_reason"] = reason
+        try:
+            self.client.table("viral_ideas").update(patch).eq("id", idea_id).execute()
+        except Exception as exc:
+            # skip_reason only exists after migration_v2.sql; keep status working.
+            log.warning("Could not record skip reason (%s) — retrying status only", exc)
+            self.client.table("viral_ideas").update({"status": "skipped"}).eq(
+                "id", idea_id
+            ).execute()
+
+    def get_ideas(self, limit: int = 60) -> list[dict[str, Any]]:
+        return (
+            self.client.table("viral_ideas")
+            .select("*")
+            .order("created_at", desc=True)
+            .limit(limit)
+            .execute()
+            .data
+            or []
+        )
+
+    # -------------------------------------------------------------------- drafts
+    def create_draft(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            rows = self.client.table("drafts").insert(payload).execute().data
+        except Exception as exc:
+            # Drafts still render on databases without migration_v4.
+            if "video_mode" in str(exc).lower() and "video_mode" in payload:
+                fallback = {k: v for k, v in payload.items() if k != "video_mode"}
+                rows = self.client.table("drafts").insert(fallback).execute().data
+            else:
+                raise
+        return rows[0]
+
+    def count_drafts_since(self, since_iso: str) -> int:
+        response = (
+            self.client.table("drafts")
+            .select("id", count="exact")
+            .gte("created_at", since_iso)
+            .execute()
+        )
+        return int(response.count or 0)
+
+    def count_drafts_today(self) -> int:
+        start = utc_now().replace(hour=0, minute=0, second=0, microsecond=0)
+        return self.count_drafts_since(start.isoformat())
+
+    def get_drafts(self, limit: int = 100) -> list[dict[str, Any]]:
+        return (
+            self.client.table("drafts")
+            .select("*")
+            .order("created_at", desc=True)
+            .limit(limit)
+            .execute()
+            .data
+            or []
+        )
+
+    def get_scheduled_times(self, from_iso: str, to_iso: str) -> set[datetime]:
+        """Timestamps already occupied by scheduled/approved/posted drafts."""
+        rows = (
+            self.client.table("drafts")
+            .select("scheduled_for")
+            .in_("status", ["scheduled", "approved", "posted"])
+            .gte("scheduled_for", from_iso)
+            .lte("scheduled_for", to_iso)
+            .execute()
+            .data
+            or []
+        )
+        occupied: set[datetime] = set()
+        for row in rows:
+            value = row.get("scheduled_for")
+            if not value:
+                continue
+            try:
+                occupied.add(datetime.fromisoformat(str(value).replace("Z", "+00:00")))
+            except ValueError:
+                continue
+        return occupied
+
+    def update_draft(self, draft_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
+        rows = self.client.table("drafts").update(patch).eq("id", draft_id).execute().data
+        return rows[0] if rows else None
+
+    # ------------------------------------------------------------------- storage
+    def upload_video(self, local_path: Path, object_path: str) -> str:
+        """Upload an MP4 and return a URL usable by the dashboard."""
+        with local_path.open("rb") as handle:
+            payload = handle.read()
+
+        # supabase-py/storage3 has changed file-option keys across versions.
+        # Try modern, legacy, then bare uploads so the engine keeps working.
+        options_variants: list[dict[str, Any]] = [
+            {"content-type": "video/mp4", "upsert": "false"},
+            {"contentType": "video/mp4", "upsert": "false"},
+            {"upsert": "false"},
+        ]
+        last_error: Exception | None = None
+        for options in options_variants:
+            try:
+                self.client.storage.from_(DRAFT_BUCKET).upload(
+                    path=object_path, file=payload, file_options=options
+                )
+                last_error = None
+                break
+            except Exception as exc:  # APIError / TypeError depending on version
+                last_error = exc
+        if last_error is not None:
+            raise RuntimeError(f"Supabase Storage upload failed: {last_error}") from last_error
+
+        public_url = self.client.storage.from_(DRAFT_BUCKET).get_public_url(object_path)
+        # supabase-py may return a dict in some versions; normalize to a string.
+        if isinstance(public_url, dict):
+            public_url = public_url.get("publicURL") or public_url.get("publicUrl") or ""
+        return str(public_url)
+
+    def signed_video_url(self, object_path: str, expires_in: int = 60 * 60 * 24 * 30) -> str:
+        result = self.client.storage.from_(DRAFT_BUCKET).create_signed_url(object_path, expires_in)
+        if isinstance(result, dict):
+            return str(result.get("signedURL") or result.get("signedUrl") or "")
+        return str(result)
+
+
+def next_posting_slot(slots: list[str], from_now=None) -> str:
+    """Return the next ISO timestamp that matches a configured HH:MM slot (UTC).
+
+    Slots are stored as plain local wall-clock strings. The engine interprets
+    them as UTC for deterministic scheduling; the dashboard renders them in the
+    viewer's locale. Keeping one canonical timezone avoids DST surprises.
+    """
+    now = from_now or utc_now()
+    parsed: list[tuple[int, int]] = []
+    for raw in slots or DEFAULT_SETTINGS["posting_slots"]:
+        try:
+            hour, minute = raw.strip().split(":")
+            parsed.append((int(hour), int(minute)))
+        except (ValueError, AttributeError):
+            continue
+    parsed = sorted({(h, m) for h, m in parsed if 0 <= h <= 23 and 0 <= m <= 59})
+    if not parsed:
+        parsed = [(10, 0)]
+
+    candidates = []
+    for day_offset in (0, 1):
+        day = (now + timedelta(days=day_offset)).replace(microsecond=0)
+        for hour, minute in parsed:
+            candidate = day.replace(hour=hour, minute=minute, second=0)
+            if candidate > now:
+                candidates.append(candidate)
+    return min(candidates).isoformat()

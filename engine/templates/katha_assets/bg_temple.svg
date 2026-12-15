@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1920" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="tsky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f7c98b"/>
+      <stop offset="0.45" stop-color="#fce4b4"/>
+      <stop offset="1" stop-color="#f6d7a0"/>
+    </linearGradient>
+    <linearGradient id="tstone" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f4e7cd"/>
+      <stop offset="1" stop-color="#cdb183"/>
+    </linearGradient>
+    <linearGradient id="tpillar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#b89a6c"/>
+      <stop offset="0.5" stop-color="#e7d3ad"/>
+      <stop offset="1" stop-color="#a98a5c"/>
+    </linearGradient>
+    <radialGradient id="tglow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#fff2c0" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#ffd77a" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1080" height="1920" fill="url(#tsky)"/>
+  <circle cx="540" cy="250" r="250" fill="url(#tglow)"/>
+
+  <g fill="#a8895f">
+    <path d="M0 520 Q 270 430 540 500 T 1080 470 V 1920 H0 Z" opacity="0.35"/>
+  </g>
+
+  <g>
+    <path d="M180 900 V 380 q 360 -260 720 0 V 900 Z" fill="url(#tstone)"/>
+    <path d="M240 900 V 420 q 300 -210 600 0 V 900 Z" fill="#e9d7b6"/>
+    <path d="M300 900 V 470 q 240 -170 480 0 V 900 Z" fill="#7c5b3d"/>
+    <path d="M300 900 q 240 90 480 0" fill="none" stroke="#c79f5a" stroke-width="10"/>
+    <g stroke="#caa668" stroke-width="7" fill="none" opacity="0.8">
+      <path d="M330 900 V 500 q 210 -140 420 0 V 900"/>
+      <path d="M375 900 V 540 q 165 -110 330 0 V 900"/>
+    </g>
+  </g>
+
+  <g>
+    <rect x="120" y="360" width="86" height="1560" fill="url(#tpillar)"/>
+    <rect x="874" y="360" width="86" height="1560" fill="url(#tpillar)"/>
+    <rect x="96" y="330" width="134" height="54" rx="10" fill="#c9a870"/>
+    <rect x="850" y="330" width="134" height="54" rx="10" fill="#c9a870"/>
+    <rect x="96" y="880" width="134" height="44" rx="8" fill="#c9a870"/>
+    <rect x="850" y="880" width="134" height="44" rx="8" fill="#c9a870"/>
+  </g>
+
+  <path d="M0 960 H1080 V1920 H0 Z" fill="#d8bd93"/>
+  <g stroke="#b99a6a" stroke-width="4" opacity="0.65">
+    <path d="M0 1120 H1080"/>
+    <path d="M0 1300 H1080"/>
+    <path d="M180 960 L 90 1920"/>
+    <path d="M900 960 L 990 1920"/>
+  </g>
+
+  <g>
+    <path d="M500 360 q 40 -60 80 0" fill="none" stroke="#8a6a42" stroke-width="8"/>
+    <path d="M540 420 v 70" stroke="#8a6a42" stroke-width="6"/>
+    <path d="M520 490 h 40 l -20 90 z" fill="#d9a94a"/>
+    <circle cx="540" cy="600" r="14" fill="#b8792b"/>
+  </g>
+
+  <g>
+    <ellipse cx="230" cy="1520" rx="86" ry="26" fill="#b99a6a"/>
+    <path d="M230 1512 q -22 -40 0 -64 q 22 24 0 64" fill="#ffd77a"/>
+    <circle cx="230" cy="1450" r="52" fill="url(#tglow)"/>
+    <ellipse cx="850" cy="1600" rx="86" ry="26" fill="#b99a6a"/>
+    <path d="M850 1592 q -22 -40 0 -64 q 22 24 0 64" fill="#ffd77a"/>
+    <circle cx="850" cy="1530" r="52" fill="url(#tglow)"/>
+  </g>
+
+  <g fill="#ffffff" opacity="0.75">
+    <circle cx="330" cy="1180" r="5"/>
+    <circle cx="720" cy="1240" r="4"/>
+    <circle cx="600" cy="1080" r="4"/>
+  </g>
+</svg>

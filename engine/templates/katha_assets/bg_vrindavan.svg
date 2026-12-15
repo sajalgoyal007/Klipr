@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1920" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="vsky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7fc4f2"/>
+      <stop offset="0.42" stop-color="#bfe6fb"/>
+      <stop offset="0.68" stop-color="#fbe6b8"/>
+      <stop offset="1" stop-color="#f6d79a"/>
+    </linearGradient>
+    <radialGradient id="vsun" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#fff9d8" stop-opacity="1"/>
+      <stop offset="0.45" stop-color="#ffe9a3" stop-opacity="0.85"/>
+      <stop offset="1" stop-color="#ffd97a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="vhill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8fc98f"/>
+      <stop offset="1" stop-color="#5f9d6b"/>
+    </linearGradient>
+    <linearGradient id="vwater" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#a9e0f2"/>
+      <stop offset="1" stop-color="#5aa8c9"/>
+    </linearGradient>
+    <linearGradient id="vground" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e7c58f"/>
+      <stop offset="1" stop-color="#c99b5f"/>
+    </linearGradient>
+    <radialGradient id="vleaf" cx="0.4" cy="0.35" r="0.7">
+      <stop offset="0" stop-color="#77b96a"/>
+      <stop offset="1" stop-color="#2f7a4c"/>
+    </radialGradient>
+    <radialGradient id="vleaf2" cx="0.4" cy="0.35" r="0.7">
+      <stop offset="0" stop-color="#9ad47f"/>
+      <stop offset="1" stop-color="#3f8f52"/>
+    </radialGradient>
+    <linearGradient id="vtemple" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f3e4c6"/>
+      <stop offset="1" stop-color="#d8bd93"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1080" height="1920" fill="url(#vsky)"/>
+  <ellipse cx="720" cy="330" rx="360" ry="360" fill="url(#vsun)"/>
+  <circle cx="720" cy="330" r="112" fill="#fff6c8"/>
+
+  <g opacity="0.85" fill="#ffffff">
+    <ellipse cx="240" cy="335" rx="120" ry="34"/>
+    <ellipse cx="320" cy="315" rx="82" ry="28"/>
+    <ellipse cx="880" cy="470" rx="140" ry="38"/>
+    <ellipse cx="960" cy="450" rx="88" ry="28"/>
+    <ellipse cx="540" cy="250" rx="90" ry="24" opacity="0.7"/>
+  </g>
+
+  <path d="M0 720 Q 250 610 520 690 T 1080 650 V 900 H0 Z" fill="url(#vhill)" opacity="0.85"/>
+  <path d="M0 800 Q 300 700 620 790 T 1080 760 V 980 H0 Z" fill="#6fae74" opacity="0.9"/>
+
+  <rect x="0" y="900" width="1080" height="170" fill="url(#vwater)"/>
+  <g fill="#d9f4ff" opacity="0.6">
+    <rect x="120" y="945" width="180" height="8" rx="4"/>
+    <rect x="360" y="990" width="120" height="7" rx="3"/>
+    <rect x="680" y="955" width="220" height="8" rx="4"/>
+    <rect x="820" y="1005" width="140" height="7" rx="3"/>
+  </g>
+
+  <path d="M0 1040 Q 260 990 560 1030 T 1080 1010 V 1920 H0 Z" fill="url(#vground)"/>
+  <path d="M0 1085 Q 300 1040 600 1080 T 1080 1060" fill="none" stroke="#b98a53" stroke-width="7" opacity="0.5"/>
+
+  <g>
+    <rect x="150" y="760" width="26" height="300" rx="12" fill="#7a5431"/>
+    <circle cx="163" cy="700" r="150" fill="url(#vleaf)"/>
+    <circle cx="80" cy="780" r="110" fill="url(#vleaf2)"/>
+    <circle cx="250" cy="790" r="120" fill="url(#vleaf)"/>
+  </g>
+  <g>
+    <rect x="880" y="720" width="30" height="340" rx="14" fill="#6d4a2b"/>
+    <circle cx="895" cy="650" r="170" fill="url(#vleaf2)"/>
+    <circle cx="790" cy="740" r="120" fill="url(#vleaf)"/>
+    <circle cx="1010" cy="750" r="130" fill="url(#vleaf2)"/>
+  </g>
+
+  <g opacity="0.9">
+    <path d="M430 860 h210 v40 h-210 z" fill="url(#vtemple)"/>
+    <path d="M455 860 l80 -78 l80 78 z" fill="#e7cfa6"/>
+    <path d="M475 860 l60 -58 l60 58 z" fill="#f3e4c6"/>
+    <rect x="510" y="812" width="48" height="48" rx="6" fill="#b98a53" opacity="0.7"/>
+    <path d="M535 800 l0 -34" stroke="#b98a53" stroke-width="8" stroke-linecap="round"/>
+    <circle cx="535" cy="760" r="10" fill="#f4b942"/>
+  </g>
+
+  <g fill="#ffffff" opacity="0.9">
+    <circle cx="300" cy="1120" r="7"/>
+    <circle cx="360" cy="1080" r="5"/>
+    <circle cx="720" cy="1100" r="6"/>
+    <circle cx="800" cy="1150" r="4"/>
+    <circle cx="610" cy="1070" r="5"/>
+  </g>
+
+  <g>
+    <ellipse cx="210" cy="1330" rx="78" ry="26" fill="#4c8f5c"/>
+    <ellipse cx="210" cy="1318" rx="58" ry="20" fill="#63a86e"/>
+    <path d="M210 1318 q -12 -58 6 -86 q 18 34 4 86" fill="#f7a8c4"/>
+    <path d="M210 1318 q 34 -46 62 -44 q -22 42 -58 50" fill="#f28ab0"/>
+  </g>
+  <g>
+    <ellipse cx="860" cy="1400" rx="92" ry="28" fill="#4c8f5c"/>
+    <ellipse cx="860" cy="1388" rx="66" ry="20" fill="#63a86e"/>
+    <path d="M860 1388 q -14 -62 8 -92 q 20 36 4 92" fill="#f7a8c4"/>
+    <path d="M860 1388 q 38 -50 68 -48 q -24 46 -62 54" fill="#f28ab0"/>
+  </g>
+
+  <rect y="1780" width="1080" height="140" fill="#b98a53" opacity="0.35"/>
+</svg>

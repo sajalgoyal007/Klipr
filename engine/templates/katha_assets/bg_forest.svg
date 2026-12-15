@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1920" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="fsky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#bfe7c8"/>
+      <stop offset="0.5" stop-color="#e8f3c8"/>
+      <stop offset="1" stop-color="#f7edc4"/>
+    </linearGradient>
+    <linearGradient id="fground" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7fae5a"/>
+      <stop offset="1" stop-color="#3f6f3c"/>
+    </linearGradient>
+    <linearGradient id="ftrunk" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#5e3b22"/>
+      <stop offset="0.5" stop-color="#7c4f2c"/>
+      <stop offset="1" stop-color="#4a2d19"/>
+    </linearGradient>
+    <radialGradient id="ffoliage" cx="0.42" cy="0.35" r="0.72">
+      <stop offset="0" stop-color="#8cc764"/>
+      <stop offset="0.6" stop-color="#4f8f43"/>
+      <stop offset="1" stop-color="#2c6334"/>
+    </radialGradient>
+    <radialGradient id="fsun" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#fffbd6" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#f8efb0" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1080" height="1920" fill="url(#fsky)"/>
+  <circle cx="540" cy="430" r="300" fill="url(#fsun)"/>
+  <g opacity="0.55" fill="#ffffff">
+    <ellipse cx="220" cy="360" rx="140" ry="36"/>
+    <ellipse cx="860" cy="300" rx="160" ry="40"/>
+    <ellipse cx="620" cy="230" rx="100" ry="26"/>
+  </g>
+
+  <path d="M0 860 Q 220 780 470 850 T 1080 820 V 1920 H0 Z" fill="#5f9a55" opacity="0.8"/>
+  <path d="M0 980 Q 280 900 560 970 T 1080 940 V 1920 H0 Z" fill="url(#fground)"/>
+  <path d="M420 1920 Q 500 1500 560 1250 Q 610 1500 700 1920 Z" fill="#c9b37a" opacity="0.55"/>
+
+  <g>
+    <rect x="120" y="640" width="86" height="780" rx="26" fill="url(#ftrunk)"/>
+    <path d="M150 900 q -120 -60 -170 -180" stroke="#6b4426" stroke-width="34" fill="none" stroke-linecap="round"/>
+    <circle cx="120" cy="560" r="250" fill="url(#ffoliage)"/>
+    <circle cx="0" cy="700" r="160" fill="url(#ffoliage)" opacity="0.95"/>
+    <circle cx="250" cy="700" r="150" fill="url(#ffoliage)" opacity="0.9"/>
+  </g>
+  <g>
+    <rect x="880" y="700" width="82" height="740" rx="24" fill="url(#ftrunk)"/>
+    <path d="M930 980 q 120 -70 160 -200" stroke="#6b4426" stroke-width="32" fill="none" stroke-linecap="round"/>
+    <circle cx="930" cy="600" r="240" fill="url(#ffoliage)"/>
+    <circle cx="1060" cy="740" r="150" fill="url(#ffoliage)" opacity="0.9"/>
+    <circle cx="800" cy="730" r="140" fill="url(#ffoliage)" opacity="0.9"/>
+  </g>
+
+  <g opacity="0.35" fill="#fdf8d0">
+    <path d="M420 0 L 250 940 L 340 940 Z"/>
+    <path d="M620 0 L 470 940 L 560 940 Z"/>
+    <path d="M820 0 L 690 940 L 780 940 Z"/>
+  </g>
+
+  <g>
+    <ellipse cx="260" cy="1560" rx="90" ry="30" fill="#4c8a44"/>
+    <ellipse cx="260" cy="1546" rx="64" ry="22" fill="#6fb35c"/>
+    <path d="M260 1546 q -18 -80 8 -118 q 26 46 4 118" fill="#f4b3cf"/>
+  </g>
+  <g>
+    <ellipse cx="820" cy="1660" rx="84" ry="28" fill="#4c8a44"/>
+    <ellipse cx="820" cy="1646" rx="60" ry="20" fill="#6fb35c"/>
+    <circle cx="790" cy="1600" r="12" fill="#f8d24a"/>
+    <circle cx="846" cy="1580" r="10" fill="#f8d24a"/>
+    <circle cx="820" cy="1560" r="9" fill="#f4b3cf"/>
+  </g>
+
+  <g fill="#f9f2c2" opacity="0.85">
+    <circle cx="470" cy="1180" r="6"/>
+    <circle cx="620" cy="1240" r="5"/>
+    <circle cx="720" cy="1140" r="4"/>
+    <circle cx="380" cy="1300" r="5"/>
+  </g>
+</svg>

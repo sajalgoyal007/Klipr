@@ -1,0 +1,14 @@
+{
+  "mode": "implement",
+  "objective": "Local Hindi paper-cutout storytelling with Cloudflare opt-in illustrations and n8n automation",
+  "acceptance_criteria": [
+    "AC-1: Default animated_2d is zero-image-API craft animation with jointed characters, stage depth, Hindi badges and action props",
+    "AC-2: All displayed captions and spoken scene text are Devanagari; no Latin transliteration; Cloudflare leads opt-in images and Horde defaults off",
+    "AC-3: Local API health/scout/produce and importable four-hour n8n workflow return real draft state and archive paths",
+    "AC-4: All engine Python and template JS compile; full ten-scene 30-40 second craft render finishes under 25 seconds with audio, Hindi ASS and valid ffprobe output"
+  ],
+  "allowed_write_scope": ["engine/templates/katha.html", "engine/templates/paper_craft.js", "engine/templates/motion_graphics.html", "engine/web_renderer.py", "engine/llm.py", "engine/captions.py", "engine/hindi.py", "engine/media.py", "engine/config.py", "engine/producer.py", "engine/scout.py", "engine/api_server.py", "engine/requirements.txt", "engine/.env.example", "engine/tests/", "engine/output/craft-verification/", "n8n/", "README.md", ".gravitas/sessions/paper-craft/", "C:/Users/Sajal Goyal/AppData/Local/Temp/opencode/"],
+  "risk": "medium",
+  "budget": "balanced",
+  "verification": "impact"
+}

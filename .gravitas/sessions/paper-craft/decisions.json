@@ -1,0 +1,5 @@
+[
+  {"action":"Replace katha stage and add canvas frame export", "reason":"Screenshot capture exceeded the prior smoke budget; local SVG parts can be decoded once and composited per frame", "evidence":["web_renderer.py _capture_shard screenshots every frame", "katha.html currently uses external illustration plates"], "risk":"medium", "allowed_by_contract":true},
+  {"action":"Centralize Devanagari validation and caption selection", "reason":"Both writer and captions explicitly force Roman Hinglish", "evidence":["llm.py _clean_caption calls _romanize", "captions.py _prepare_chunks prefers Roman captions"], "risk":"medium", "allowed_by_contract":true},
+  {"action":"Expose local HTTP jobs and n8n workflow", "reason":"Existing scout_once and Producer.run already implement the pipeline", "evidence":["scout.py main calls scout_once", "producer.py run returns a draft and archives its MP4"], "risk":"medium", "allowed_by_contract":true}
+]

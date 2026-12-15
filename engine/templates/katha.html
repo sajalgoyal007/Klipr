@@ -1,0 +1,894 @@
+<!doctype html>
+<html lang="hi">
+<head>
+<meta charset="utf-8" />
+<title>क्लिप्र · कागज़ की कहानी</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; width: 1080px; height: 1920px;
+    overflow: hidden; background: #08060b;
+    font-family: "Nirmala UI", "Noto Sans Devanagari", "Mangal", sans-serif;
+  }
+  #stage {
+    position: relative; width: 1080px; height: 1920px; overflow: hidden;
+    --rim: #ffd27a;
+    background: #08060b;
+  }
+
+  /* ---- 2.5D depth stack -------------------------------------------------
+     Far:  a tiny downscaled copy of the plate, upscaled into a soft-focus
+           ambient wash and tilted in 3D. Cheap because it is ~54x96 pixels.
+     Mid:  the crisp hero plate (translate + scale only).
+     Near: painted cast, haze, rays and particles drift at their own rates. */
+  #bgDepth {
+    position: absolute; inset: -14%; transform-origin: 50% 46%;
+    will-change: transform;
+    background:
+      radial-gradient(64% 46% at 50% 32%, rgba(255,220,150,0.18), transparent 70%),
+      linear-gradient(180deg, #171226, #08060b);
+  }
+  #bgDepth img {
+    width: 100%; height: 100%; display: block; object-fit: cover;
+    opacity: 0.92;
+  }
+
+  /* ---- 2.5D camera layer ------------------------------------------------ */
+  #bgWrap {
+    position: absolute; inset: -10%; transform-origin: 50% 48%;
+    will-change: transform;
+  }
+  #bgPlate { position: absolute; inset: 0; }
+  #bgPlate img, #bgPlate svg {
+    width: 100%; height: 100%; display: block; object-fit: cover;
+  }
+  /* Stylized illustrated canvas used when no AI frame is available. It is a
+     painted environment (forest / court / temple / Vrindavan), never a human
+     puppet, so animal and historical tales stay on-story. */
+  #bgPlate { background: linear-gradient(180deg, #2a2140, #161024 55%, #0b0814); }
+  #bgPlate[data-backdrop="forest"] {
+    background:
+      radial-gradient(80% 52% at 50% 76%, rgba(255,214,120,0.30), transparent 70%),
+      linear-gradient(180deg, #243b2c 0%, #16281f 48%, #0a1410 100%);
+  }
+  #bgPlate[data-backdrop="darbar"] {
+    background:
+      radial-gradient(78% 50% at 50% 22%, rgba(255,206,120,0.34), transparent 72%),
+      linear-gradient(180deg, #4a2a20 0%, #2e1a16 52%, #140b0a 100%);
+  }
+  #bgPlate[data-backdrop="vrindavan"] {
+    background:
+      radial-gradient(74% 48% at 58% 28%, rgba(255,196,120,0.34), transparent 72%),
+      linear-gradient(180deg, #3c3a62 0%, #26305a 46%, #10182c 100%);
+  }
+  #bgPlate[data-backdrop="temple"] {
+    background:
+      radial-gradient(76% 52% at 50% 30%, rgba(255,214,138,0.32), transparent 72%),
+      linear-gradient(180deg, #3a2c1f 0%, #241a13 54%, #100b08 100%);
+  }
+
+  /* Far atmosphere drifts against the camera move for gentle parallax. */
+  #farHaze {
+    position: absolute; inset: -18%; pointer-events: none;
+    background:
+      radial-gradient(46% 32% at 24% 30%, rgba(255,196,120,0.18), transparent 70%),
+      radial-gradient(42% 30% at 78% 66%, rgba(150,190,255,0.13), transparent 72%);
+    will-change: transform;
+  }
+  /* Volumetric light shafts. Pure gradients angled once, animated by opacity
+     and scale only, so the software rasteriser never repaints them per frame. */
+  #rays {
+    position: absolute; inset: -22%; pointer-events: none;
+    opacity: 0.20; mix-blend-mode: screen; transform-origin: 50% 0%;
+    background:
+      linear-gradient(101deg, transparent 42%, rgba(255,240,198,0.52) 46%, transparent 50%),
+      linear-gradient(101deg, transparent 56%, rgba(255,226,170,0.38) 60%, transparent 64%),
+      linear-gradient(101deg, transparent 68%, rgba(255,242,214,0.28) 72%, transparent 76%);
+    will-change: transform, opacity;
+  }
+  /* Mood grade: one data-mood attribute per scene tints rays, wash and aura. */
+  #stage[data-mood="tense_crimson"] #rays {
+    background:
+      linear-gradient(101deg, transparent 42%, rgba(255,150,110,0.46) 46%, transparent 50%),
+      linear-gradient(101deg, transparent 56%, rgba(240,96,72,0.34) 60%, transparent 64%),
+      linear-gradient(101deg, transparent 68%, rgba(255,180,140,0.24) 72%, transparent 76%);
+  }
+  #stage[data-mood="mystic_moonlight"] #rays {
+    background:
+      linear-gradient(101deg, transparent 42%, rgba(196,220,255,0.44) 46%, transparent 50%),
+      linear-gradient(101deg, transparent 56%, rgba(150,190,255,0.32) 60%, transparent 64%),
+      linear-gradient(101deg, transparent 68%, rgba(220,236,255,0.22) 72%, transparent 76%);
+  }
+  #stage[data-mood="victory_sunburst"] #rays {
+    background:
+      linear-gradient(101deg, transparent 42%, rgba(255,246,206,0.62) 46%, transparent 50%),
+      linear-gradient(101deg, transparent 56%, rgba(255,226,150,0.44) 60%, transparent 64%),
+      linear-gradient(101deg, transparent 68%, rgba(255,244,210,0.32) 72%, transparent 76%);
+  }
+  #stage[data-mood="mystic_moonlight"] #bgDepth {
+    background:
+      radial-gradient(64% 46% at 50% 28%, rgba(150,190,255,0.20), transparent 70%),
+      linear-gradient(180deg, #101a30, #070912);
+  }
+  #stage[data-mood="tense_crimson"] #bgDepth {
+    background:
+      radial-gradient(64% 46% at 50% 34%, rgba(255,140,100,0.20), transparent 70%),
+      linear-gradient(180deg, #241012, #0a0608);
+  }
+  #stage[data-mood="victory_sunburst"] #bgDepth {
+    background:
+      radial-gradient(64% 46% at 50% 30%, rgba(255,232,150,0.26), transparent 70%),
+      linear-gradient(180deg, #2a2114, #0b0806);
+  }
+  /* Illustrated cast overlay: expressive SVG characters + props drawn on top of
+     the bundled scenery whenever a scene has no AI plate. */
+  #cast { position: absolute; inset: 0; pointer-events: none; }
+  #cast svg { width: 100%; height: 100%; display: block; }
+  /* Crisp white flash on every scene cut (opacity driven from window.seek). */
+  #flash {
+    position: absolute; inset: 0; pointer-events: none; z-index: 3;
+    background: #ffffff; opacity: 0; will-change: opacity;
+  }
+  #sunwash {
+    position: absolute; inset: 0; pointer-events: none;
+    background:
+      radial-gradient(60% 40% at 74% 20%, rgba(255,240,190,0.32), transparent 70%),
+      radial-gradient(70% 50% at 22% 70%, rgba(255,180,120,0.18), transparent 72%);
+    will-change: opacity;
+  }
+  /* Warm rim light hugging the frame; pulses with the voice amplitude. */
+  #rimLight {
+    position: absolute; inset: -2%; pointer-events: none;
+    background:
+      radial-gradient(58% 40% at 82% 8%, var(--rim), transparent 66%),
+      radial-gradient(52% 38% at 12% 92%, rgba(255,190,120,0.55), transparent 70%);
+    opacity: 0.32;
+    will-change: opacity;
+  }
+  /* Speaker aura: a warm halo behind whoever is talking. */
+  #aura {
+    position: absolute; left: 50%; top: 44%; width: 540px; height: 540px;
+    border-radius: 50%; pointer-events: none;
+    background: radial-gradient(circle,
+      rgba(255,226,160,0.52) 0%,
+      rgba(255,196,110,0.26) 38%,
+      rgba(255,170,90,0.08) 62%,
+      transparent 72%);
+    opacity: 0.16;
+    will-change: transform, opacity;
+  }
+
+  #scrim {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 780px;
+    background: linear-gradient(to top, rgba(8,10,16,0.80), rgba(8,10,16,0.42) 46%, transparent);
+    pointer-events: none;
+  }
+  #vignette {
+    position: absolute; inset: 0; pointer-events: none;
+    background:
+      radial-gradient(78% 62% at 50% 46%, transparent 56%, rgba(6,8,14,0.56) 100%),
+      linear-gradient(to bottom, rgba(6,8,14,0.28), transparent 22%, transparent 84%, rgba(6,8,14,0.36));
+  }
+
+  #dust { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+  .particle {
+    position: absolute; top: 0; left: 0; border-radius: 50%;
+    will-change: transform, opacity;
+  }
+  /* Cinematic letterbox: two thin bars, static, so they cost nothing. */
+  #letterbox { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
+  #letterbox::before, #letterbox::after {
+    content: ""; position: absolute; left: 0; right: 0; height: 62px;
+  }
+  #letterbox::before {
+    top: 0;
+    background: linear-gradient(to bottom, rgba(4,4,8,0.94), rgba(4,4,8,0));
+  }
+  #letterbox::after {
+    bottom: 0;
+    background: linear-gradient(to top, rgba(4,4,8,0.94), rgba(4,4,8,0));
+  }
+  /* Whip / dissolve streak that slides across the cut. Transform + opacity. */
+  #sweep {
+    position: absolute; top: -12%; bottom: -12%; left: 0; width: 42%;
+    pointer-events: none; z-index: 3; opacity: 0;
+    background: linear-gradient(90deg, transparent, rgba(255,246,224,0.55), transparent);
+    mix-blend-mode: screen; will-change: transform, opacity;
+  }
+
+  #topbar {
+    position: absolute; top: 58px; left: 64px; right: 64px;
+    display: flex; align-items: center; justify-content: space-between;
+    color: #fff; z-index: 5;
+  }
+  .brand {
+    display: inline-flex; align-items: center; gap: 14px;
+    padding: 12px 22px 12px 18px; border-radius: 999px;
+    background: rgba(20,16,26,0.56);
+    border: 1px solid rgba(255,236,190,0.28);
+    font-weight: 800; font-size: 30px; letter-spacing: 0.02em;
+    text-shadow: 0 2px 16px rgba(0,0,0,0.45);
+  }
+  .brand .dot {
+    width: 12px; height: 12px; border-radius: 50%;
+    background: #ffd06a; box-shadow: 0 0 16px 4px rgba(255,208,106,0.7);
+  }
+  .brand .sub {
+    font-size: 17px; font-weight: 700; letter-spacing: 0.24em;
+    text-transform: uppercase; color: rgba(255,238,198,0.72);
+  }
+  .counter {
+    font-size: 24px; font-weight: 800; letter-spacing: 0.14em;
+    padding: 11px 20px; border-radius: 999px;
+    background: rgba(20,16,26,0.52); border: 1px solid rgba(255,255,255,0.16);
+    color: rgba(255,248,226,0.86);
+  }
+
+  #chapter {
+    position: absolute; left: 68px; bottom: 520px; z-index: 4;
+    max-width: 640px; color: #fff;
+  }
+  #chapter .line {
+    margin-top: 12px; font-size: 33px; font-weight: 700; line-height: 1.3;
+    color: rgba(255,250,238,0.92);
+    text-shadow: 0 3px 20px rgba(0,0,0,0.65);
+  }
+  #stage.craft > :not(#craftCanvas) { display: none; }
+  #craftCanvas { display: block; }
+</style>
+</head>
+<body>
+<div id="stage" data-mood="golden_morning">
+  <div id="bgDepth"></div>
+  <div id="bgWrap"><div id="bgPlate"></div></div>
+  <div id="rays"></div>
+  <div id="farHaze"></div>
+  <div id="cast"></div>
+  <div id="sunwash"></div>
+  <div id="rimLight"></div>
+  <div id="aura"></div>
+  <div id="dust"></div>
+  <div id="scrim"></div>
+  <div id="letterbox"></div>
+  <div id="vignette"></div>
+  <div id="sweep"></div>
+  <div id="flash"></div>
+
+  <div id="topbar">
+    <div class="brand"><span class="dot"></span>कथा <span class="sub">क्लिप्र स्टूडियो</span></div>
+    <div class="counter" id="counter">01 / 10</div>
+  </div>
+
+  <div id="chapter">
+    <div class="line" id="chapterLine"></div>
+  </div>
+</div>
+
+<script>/*__KLIPR_CRAFT__*/</script>
+<script>
+(function () {
+  "use strict";
+
+  const KNOWN_BACKDROPS = ["vrindavan", "darbar", "forest", "temple"];
+
+  // Emotion sets the colour of the rim light; the frame itself is the story
+  // illustration, so the grade only nudges the mood.
+  const EMOTION_RIM = {
+    happy: "#ffd88a",
+    curious: "#ffc98a",
+    emotional: "#ff9fb2",
+    surprised: "#bcdcff"
+  };
+
+  // Each shot is a different 2.5D camera move: slow push-in for a close-up,
+  // a lateral pan for over-the-shoulder, a gentle drift for a wide beat.
+  // No rotation on the hero plate: re-rasterising the full-bleed plate every
+  // frame dominated capture time, so the camera only translates and scales.
+  const CAMERA = {
+    hero:          { s0: 1.14, s1: 1.32, x0: 0.0, x1: 0.0, y0: 1.8, y1: -1.8 },
+    hero_closeup:  { s0: 1.16, s1: 1.36, x0: 0.0, x1: 0.0, y0: 2.0, y1: -2.0 },
+    ots_speaker:   { s0: 1.08, s1: 1.19, x0: 2.6, x1: -2.6, y0: -1.0, y1: 1.0 },
+    ots_listener:  { s0: 1.08, s1: 1.19, x0: -2.6, x1: 2.6, y0: 1.0, y1: -1.0 },
+    medium:        { s0: 1.10, s1: 1.22, x0: -1.4, x1: 1.4, y0: 1.2, y1: -1.2 },
+    wide:          { s0: 1.06, s1: 1.14, x0: -1.6, x1: 1.6, y0: 0.6, y1: -0.6 }
+  };
+
+  // Dynamic motion choreography. The writer tags every beat with one of these
+  // moves; ``tilt`` additionally swings the soft depth layer in 3D (the crisp
+  // plate never rotates, so capture stays fast).
+  const MOTION = {
+    push_in:      { s0: 1.10, s1: 1.30, x0: 0.0, x1: 0.0,  y0: 1.4, y1: -1.4, tilt: 0.0, shake: 0.0 },
+    pull_back:    { s0: 1.28, s1: 1.06, x0: 0.0, x1: 0.0,  y0: -1.2, y1: 1.2, tilt: 0.0, shake: 0.0 },
+    pan_left:     { s0: 1.15, s1: 1.21, x0: 2.8, x1: -2.8, y0: 0.4, y1: -0.4, tilt: -1.6, shake: 0.0 },
+    pan_right:    { s0: 1.15, s1: 1.21, x0: -2.8, x1: 2.8, y0: 0.4, y1: -0.4, tilt: 1.6, shake: 0.0 },
+    shake_impact: { s0: 1.24, s1: 1.12, x0: 1.6, x1: -1.6, y0: 1.0, y1: -1.0, tilt: 0.0, shake: 1.0 },
+    float_drift:  { s0: 1.06, s1: 1.14, x0: -1.6, x1: 1.6, y0: 0.8, y1: -0.8, tilt: 0.0, shake: 0.0 }
+  };
+
+  // Light grade per mood_light tag: rays, ambient wash, rim and particle tint.
+  const MOOD = {
+    golden_morning: {
+      rim: "#ffd88a",
+      dust: ["#ffd98a", "#ffe9b0", "#ffc27a", "#ffe2a0"],
+      wash: "rgba(255,214,140,0.30)"
+    },
+    tense_crimson: {
+      rim: "#ff9a6a",
+      dust: ["#ff9a6a", "#ff6a5a", "#ffd0a0", "#ffb08a"],
+      wash: "rgba(226,80,64,0.28)"
+    },
+    mystic_moonlight: {
+      rim: "#a8c8ff",
+      dust: ["#bcd8ff", "#d8e8ff", "#9fc0ff", "#e0f0ff"],
+      wash: "rgba(96,138,224,0.26)"
+    },
+    victory_sunburst: {
+      rim: "#ffe08a",
+      dust: ["#ffe9a0", "#fff3c0", "#ffcf6a", "#ffe2a0"],
+      wash: "rgba(255,220,120,0.36)"
+    }
+  };
+
+  // Scenes that earn a subtle handheld jolt: a lion's roar, a splash into the
+  // well or an imminent danger beat. The shake decays over the first second of
+  // the shot, so the impact lands on the cut and the frame settles for dialogue.
+  const SHAKE_SFX = { roar: 1.0, splash: 0.75, suspense: 0.55 };
+  const SHAKE_EMOTION = { surprised: 0.5 };
+
+  const AURA_LAYOUT = {
+    hero_closeup: { x: 50, y: 40, size: 660 },
+    ots_speaker:  { x: 61, y: 44, size: 540 },
+    ots_listener: { x: 39, y: 44, size: 540 },
+    wide:         { x: 50, y: 45, size: 560 }
+  };
+
+  const PARTICLE_COLORS = [
+    "#ffd98a", "#ffc27a", "#ffe9b0", "#ffb3c8", "#c8f59a", "#ffe2a0"
+  ];
+
+  // ---- Illustrated cast --------------------------------------------------
+  // Drawn from the scene's character_sheet / keywords whenever a scene has no
+  // AI plate, so a Panchatantra fable shows a lion, a rabbit and a stone well,
+  // an Akbar–Birbal beat shows the court, and a devotional beat shows Krishna
+  // and Yashoda. A scenery-only canvas is never rendered on its own.
+  function castKind(s) {
+    const hay = (
+      (s.keywords || "") + " " + (s.character_sheet || "") + " " +
+      (s.visual_prompt || "") + " " + (s.text || "") + " " + (s.caption || "")
+    ).toLowerCase();
+    if (/lion|rabbit|jackal|jungle|forest|well|शेर|खरगोश|जंगल|सियार|कुआँ/.test(hay)) return "lion";
+    if (/court|king|birbal|akbar|throne|darbar|emperor|राजा|दरबार|बीरबल|अकबर/.test(hay)) return "court";
+    if (/krishna|radha|vrindavan|gokul|flute|yashoda|कृष्ण|राधा|वृंदावन|यशोदा|बांसुरी/.test(hay)) return "krishna";
+    if (/rishi|sage|guru|ashram|ऋषि|गुरु|आश्रम|साधु/.test(hay)) return "rishi";
+    return "village";
+  }
+
+  function eyes(cx, cy, rx, ry, mood) {
+    const pupil = mood === "surprised" ? 11 : 10;
+    return (
+      '<ellipse cx="' + (cx - 32) + '" cy="' + cy + '" rx="' + rx + '" ry="' + ry + '" fill="#fff8e6"/>' +
+      '<circle cx="' + (cx - 30) + '" cy="' + (cy + 3) + '" r="' + pupil + '" fill="#241610"/>' +
+      '<circle cx="' + (cx - 26) + '" cy="' + (cy - 4) + '" r="3" fill="#ffffff"/>' +
+      '<ellipse cx="' + (cx + 32) + '" cy="' + cy + '" rx="' + rx + '" ry="' + ry + '" fill="#fff8e6"/>' +
+      '<circle cx="' + (cx + 30) + '" cy="' + (cy + 3) + '" r="' + pupil + '" fill="#241610"/>' +
+      '<circle cx="' + (cx + 34) + '" cy="' + (cy - 4) + '" r="3" fill="#ffffff"/>'
+    );
+  }
+
+  function mouth(cx, cy, mood, color) {
+    const c = color || "#3a2018";
+    if (mood === "surprised") {
+      return '<ellipse cx="' + cx + '" cy="' + cy + '" rx="16" ry="21" fill="' + c + '"/>';
+    }
+    if (mood === "happy") {
+      return '<path d="M' + (cx - 24) + ' ' + cy + ' q24 28 48 0" stroke="' + c +
+        '" stroke-width="7" fill="none" stroke-linecap="round"/>';
+    }
+    if (mood === "emotional") {
+      return '<path d="M' + (cx - 18) + ' ' + cy + ' q18 -13 36 0" stroke="' + c +
+        '" stroke-width="6" fill="none" stroke-linecap="round"/>';
+    }
+    return '<path d="M' + (cx - 14) + ' ' + cy + ' q14 11 28 0" stroke="' + c +
+      '" stroke-width="6" fill="none" stroke-linecap="round"/>';
+  }
+
+  function lion(mood, flip, scale) {
+    const s = scale || 1, f = flip ? -1 : 1;
+    return (
+      '<g transform="scale(' + (s * f) + ',' + s + ')">' +
+        '<path d="M-150 118 C-252 30 -252 258 -172 292" stroke="#c98a3c" stroke-width="24" fill="none" stroke-linecap="round"/>' +
+        '<circle cx="-170" cy="296" r="21" fill="#5c3518"/>' +
+        '<ellipse cx="0" cy="152" rx="182" ry="120" fill="#e0a44a"/>' +
+        '<ellipse cx="0" cy="178" rx="142" ry="88" fill="#f2c477"/>' +
+        '<rect x="-126" y="214" width="58" height="92" rx="26" fill="#d99a42"/>' +
+        '<rect x="66" y="214" width="58" height="92" rx="26" fill="#d99a42"/>' +
+        '<rect x="-180" y="286" width="80" height="26" rx="13" fill="#c98a3c"/>' +
+        '<rect x="100" y="286" width="80" height="26" rx="13" fill="#c98a3c"/>' +
+        '<circle cx="0" cy="0" r="154" fill="#4d2c14"/>' +
+        '<circle cx="0" cy="0" r="134" fill="#834b23"/>' +
+        '<circle cx="0" cy="-6" r="98" fill="#eab55e"/>' +
+        '<ellipse cx="-78" cy="-80" rx="30" ry="26" fill="#d99a42"/>' +
+        '<ellipse cx="78" cy="-80" rx="30" ry="26" fill="#d99a42"/>' +
+        eyes(0, -14, 19, 22, mood) +
+        '<ellipse cx="0" cy="46" rx="54" ry="42" fill="#f8dda6"/>' +
+        '<path d="M-15 22 L0 40 L15 22 Z" fill="#3a2018"/>' +
+        mouth(0, 64, mood, "#3a2018") +
+        '<circle cx="-30" cy="34" r="3.2" fill="#8a5a2a"/><circle cx="30" cy="34" r="3.2" fill="#8a5a2a"/>' +
+        '<circle cx="-26" cy="50" r="3" fill="#8a5a2a"/><circle cx="26" cy="50" r="3" fill="#8a5a2a"/>' +
+      '</g>'
+    );
+  }
+
+  function rabbit(mood, flip, scale) {
+    const s = scale || 1, f = flip ? -1 : 1;
+    return (
+      '<g transform="scale(' + (s * f) + ',' + s + ')">' +
+        '<ellipse cx="0" cy="96" rx="78" ry="98" fill="#fdf7ec"/>' +
+        '<ellipse cx="-6" cy="122" rx="56" ry="64" fill="#fffdf8"/>' +
+        '<ellipse cx="-34" cy="-46" rx="21" ry="74" fill="#fffdf8" transform="rotate(-13 -34 -46)"/>' +
+        '<ellipse cx="-34" cy="-46" rx="10" ry="54" fill="#ffd3da" transform="rotate(-13 -34 -46)"/>' +
+        '<ellipse cx="26" cy="-52" rx="21" ry="74" fill="#fffdf8" transform="rotate(10 26 -52)"/>' +
+        '<ellipse cx="26" cy="-52" rx="10" ry="54" fill="#ffd3da" transform="rotate(10 26 -52)"/>' +
+        '<circle cx="0" cy="0" r="70" fill="#fffdf8"/>' +
+        eyes(0, -8, 15, 17, mood) +
+        '<ellipse cx="0" cy="34" rx="15" ry="11" fill="#e0788d"/>' +
+        mouth(0, 52, mood === "surprised" ? "surprised" : "curious", "#c86a7e") +
+        '<path d="M-50 26 L-106 16 M-50 40 L-106 46" stroke="#d8c8b4" stroke-width="3" stroke-linecap="round"/>' +
+        '<path d="M50 26 L106 16 M50 40 L106 46" stroke="#d8c8b4" stroke-width="3" stroke-linecap="round"/>' +
+        '<ellipse cx="-30" cy="188" rx="26" ry="14" fill="#fdf7ec"/>' +
+        '<ellipse cx="30" cy="188" rx="26" ry="14" fill="#fdf7ec"/>' +
+      '</g>'
+    );
+  }
+
+  function stoneWell() {
+    let stones = "";
+    for (let r = 0; r < 5; r++) {
+      for (let c = 0; c < 5; c++) {
+        const x = -112 + c * 54 + (r % 2) * 26;
+        const y = 14 + r * 36;
+        const tone = (c + r) % 2 ? "#928c7b" : "#7e7970";
+        stones += '<rect x="' + x + '" y="' + y + '" width="44" height="26" rx="8" fill="' +
+          tone + '" opacity="0.85"/>';
+      }
+    }
+    return (
+      '<g>' +
+        '<ellipse cx="0" cy="198" rx="176" ry="38" fill="#0b150f" opacity="0.45"/>' +
+        '<path d="M-142 192 L-128 -58 L128 -58 L142 192 Z" fill="#8d8878"/>' +
+        '<path d="M-142 192 L-128 -58 L-72 -58 L-86 192 Z" fill="#9d9786"/>' +
+        '<ellipse cx="0" cy="-58" rx="128" ry="36" fill="#b0a996"/>' +
+        '<ellipse cx="0" cy="-58" rx="100" ry="26" fill="#16222b"/>' +
+        '<ellipse cx="0" cy="-54" rx="76" ry="16" fill="#31556a" opacity="0.8"/>' +
+        stones +
+        '<rect x="-146" y="-216" width="20" height="162" rx="8" fill="#6b5a3e"/>' +
+        '<rect x="126" y="-216" width="20" height="162" rx="8" fill="#6b5a3e"/>' +
+        '<path d="M-190 -226 L0 -302 L190 -226 Z" fill="#85653a"/>' +
+        '<path d="M-190 -226 L0 -302 L0 -226 Z" fill="#96743f"/>' +
+        '<rect x="-14" y="-240" width="28" height="40" rx="12" fill="#5c4a2e"/>' +
+      '</g>'
+    );
+  }
+
+  function figure(o) {
+    const s = o.scale || 1, f = o.flip ? -1 : 1;
+    const skin = o.skin || "#c98a5c";
+    const robe = o.robe || "#e8d4b0";
+    const upper = o.upper || robe;
+    const sash = o.sash || "#a83b3b";
+    const mood = o.mood || "curious";
+    let head = "";
+    if (o.turban) {
+      head =
+        '<path d="M-60 -458 q60 -80 120 0 q-12 26 -60 30 q-48 -4 -60 -30 Z" fill="' + o.turban + '"/>' +
+        '<rect x="-66" y="-462" width="132" height="24" rx="12" fill="' +
+          (o.turbanBand || "#e8c46a") + '"/>' +
+        (o.feather
+          ? '<path d="M8 -468 q34 -74 60 -96 q-8 44 -22 96 Z" fill="#3f8fd6"/>' +
+            '<path d="M12 -468 q28 -56 46 -76" stroke="#8fd6ff" stroke-width="4" fill="none"/>' +
+            '<circle cx="14" cy="-462" r="7" fill="#8fd6ff"/>'
+          : "") +
+        (o.jewel ? '<circle cx="0" cy="-470" r="9" fill="#f0cd72"/>' +
+          '<circle cx="0" cy="-470" r="4" fill="#e05070"/>' : "");
+    } else if (o.beard) {
+      head =
+        '<path d="M-58 -452 q58 -56 116 0 q-10 24 -58 28 q-48 -4 -58 -28 Z" fill="#efe6d2"/>' +
+        '<path d="M-44 -392 q44 96 88 0 q-4 104 -44 126 q-40 -22 -44 -126 Z" fill="#f4ecda"/>' +
+        '<path d="M-26 -360 q26 18 52 0" stroke="#cbbfa6" stroke-width="4" fill="none"/>';
+    } else {
+      head =
+        '<path d="M-58 -450 q58 -58 116 0 q-12 24 -58 28 q-46 -4 -58 -28 Z" fill="' +
+          (o.hair || "#2b2018") + '"/>';
+    }
+    return (
+      '<g transform="translate(' + (o.x || 0) + ',' + (o.y || 0) + ') scale(' + (s * f) + ',' + s + ')">' +
+        '<ellipse cx="0" cy="12" rx="' + (o.shadow || 118) + '" ry="24" fill="#0b150f" opacity="0.34"/>' +
+        '<path d="M-72 -212 q72 -18 144 0 l26 204 q-98 24 -196 0 Z" fill="' + robe + '"/>' +
+        '<path d="M-66 -332 q66 -26 132 0 l10 128 q-76 20 -152 0 Z" fill="' + upper + '"/>' +
+        '<path d="M-64 -328 q64 46 128 0 l-6 36 q-58 32 -116 0 Z" fill="' + sash + '"/>' +
+        '<path d="M-64 -320 q-34 92 -18 152" stroke="' + skin + '" stroke-width="24" stroke-linecap="round" fill="none"/>' +
+        '<path d="M64 -320 q34 92 18 152" stroke="' + skin + '" stroke-width="24" stroke-linecap="round" fill="none"/>' +
+        '<rect x="-16" y="-374" width="32" height="32" fill="' + skin + '"/>' +
+        '<circle cx="0" cy="-422" r="62" fill="' + skin + '"/>' +
+        eyes(0, -430, 14, 16, mood) +
+        mouth(0, -394, mood, "#7a3b2a") +
+        head +
+        (o.folded ? '<path d="M-36 -314 q36 -22 72 0 q-36 46 -72 0 Z" fill="' + skin + '"/>' : "") +
+        (o.flute ? '<rect x="-100" y="-302" width="200" height="12" rx="6" fill="#c9a04e" transform="rotate(-8)"/>' : "") +
+        (o.staff ? '<rect x="88" y="-352" width="12" height="362" rx="6" fill="#8a6a3a"/>' : "") +
+      '</g>'
+    );
+  }
+
+  function buildCast(kind, s, index) {
+    const mood = String(s.emotion || "curious").toLowerCase();
+    const flip = index % 2 === 1;
+    let body = "";
+    if (kind === "lion") {
+      body =
+        '<g transform="translate(' + (flip ? 800 : 300) + ',1330)">' +
+          lion(mood === "surprised" ? "surprised" : "happy", flip, 0.95) +
+        '</g>' +
+        '<g transform="translate(' + (flip ? 250 : 800) + ',1240)">' +
+          rabbit(mood, !flip, 0.92) +
+        '</g>' +
+        '<g transform="translate(552,1288)">' + stoneWell() + '</g>';
+    } else if (kind === "court") {
+      body =
+        '<rect x="150" y="1600" width="780" height="96" rx="18" fill="#6e3b28"/>' +
+        '<rect x="172" y="1544" width="736" height="62" rx="16" fill="#8a4a34"/>' +
+        '<path d="M336 1160 q0 -76 74 -76 h96 q74 0 74 76 v384 h-244 Z" fill="#a4622f"/>' +
+        '<path d="M360 1188 q0 -58 54 -58 h72 q54 0 54 58 v356 h-180 Z" fill="#c07a3c"/>' +
+        '<rect x="352" y="1064" width="212" height="40" rx="12" fill="#8a4a34"/>' +
+        figure({ x: 452, y: 1450, scale: 0.92, flip: true, skin: "#cf9a68",
+                 robe: "#efe2c4", upper: "#f4d79a", sash: "#8e2f3f",
+                 turban: "#b8354a", turbanBand: "#f0cd72", jewel: true, mood: mood }) +
+        figure({ x: 690, y: 1520, scale: 0.9, skin: "#b97a4d",
+                 robe: "#f7f2e4", upper: "#efe6cf", sash: "#d9c48a",
+                 folded: true, hair: "#2b2018", mood: mood }) +
+        '<path d="M96 520 q58 90 0 180 M984 520 q-58 90 0 180" stroke="#d08a63" stroke-width="7" fill="none" opacity="0.5"/>';
+    } else if (kind === "krishna") {
+      body =
+        '<g transform="translate(' + (flip ? 700 : 420) + ',1300)">' +
+          figure({ x: 0, y: 0, scale: 0.88, skin: "#7fb4e8", robe: "#f2c94c",
+                   upper: "#f7dd7a", sash: "#e0702f", turban: "#3f8fd6",
+                   turbanBand: "#f0cd72", feather: true, flute: true, mood: mood }) +
+        '</g>' +
+        '<g transform="translate(' + (flip ? 360 : 760) + ',1300)">' +
+          figure({ x: 0, y: 0, scale: 0.96, flip: true, skin: "#c98a5c",
+                   robe: "#c0392b", upper: "#e07a5f", sash: "#f0cd72",
+                   hair: "#2b2018", mood: "happy" }) +
+        '</g>' +
+        '<path d="M120 1500 q420 90 840 0" stroke="#7fae5a" stroke-width="30" fill="none" opacity="0.35"/>';
+    } else if (kind === "rishi") {
+      body =
+        figure({ x: 418, y: 1360, scale: 0.95, skin: "#c98a5c",
+                 robe: "#e8842f", upper: "#f0a04a", sash: "#f2e2b8",
+                 beard: true, staff: true, mood: mood }) +
+        figure({ x: 716, y: 1430, scale: 0.82, flip: true, skin: "#cf9a68",
+                 robe: "#f6f2e6", upper: "#efe9d8", sash: "#d9c48a",
+                 folded: true, mood: "curious" }) +
+        '<ellipse cx="540" cy="1640" rx="300" ry="40" fill="#3f2f1c" opacity="0.4"/>';
+    } else {
+      body =
+        figure({ x: 446, y: 1420, scale: 0.8, skin: "#cf9a68",
+                 robe: "#e6d3b0", upper: "#f0dcb4", sash: "#3f7a5a",
+                 hair: "#2b2018", mood: mood }) +
+        figure({ x: 700, y: 1360, scale: 0.94, flip: true, skin: "#c98a5c",
+                 robe: "#b8452f", upper: "#d4684a", sash: "#f0cd72",
+                 hair: "#241a14", mood: "emotional" });
+    }
+    return '<svg viewBox="0 0 1080 1920" preserveAspectRatio="xMidYMax meet" ' +
+      'xmlns="http://www.w3.org/2000/svg">' + body + '</svg>';
+  }
+
+  window.__kliprInit = function (D) {
+    if (D.visual_style !== "ai_illustrated") return window.__kliprCraftInit(D);
+    const stage = document.getElementById("stage");
+    const bgWrap = document.getElementById("bgWrap");
+    const bgPlate = document.getElementById("bgPlate");
+    const farHaze = document.getElementById("farHaze");
+    const castEl = document.getElementById("cast");
+    const flash = document.getElementById("flash");
+    const sunwash = document.getElementById("sunwash");
+    const rimLight = document.getElementById("rimLight");
+    const aura = document.getElementById("aura");
+    const dust = document.getElementById("dust");
+    const bgDepth = document.getElementById("bgDepth");
+    const rays = document.getElementById("rays");
+    const sweep = document.getElementById("sweep");
+    const counter = document.getElementById("counter");
+    const chapterLine = document.getElementById("chapterLine");
+    const assets = D.assets || {};
+
+    // Warm every AI plate before the first frame is captured. Each plate is a
+    // data URI inserted with innerHTML on the cut, and a mid-decode screenshot
+    // shows the bare gradient underneath — the empty-background bug again, frame
+    // by frame. Decoding them up front keeps the cut instant.
+    //
+    // The same pass bakes one tiny 54x96 copy of every plate. Upscaled by the
+    // browser, that copy becomes the soft-focus ambient depth layer for free —
+    // no per-frame blur filter, which would repaint the whole frame each capture.
+    const depthCache = {};
+    function depthFor(src) {
+      if (!src) return "";
+      if (depthCache[src] !== undefined) return depthCache[src];
+      depthCache[src] = "";
+      const img = new Image();
+      img.decoding = "sync";
+      img.onload = function () {
+        try {
+          const canvas = document.createElement("canvas");
+          canvas.width = 54;
+          canvas.height = 96;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          depthCache[src] = canvas.toDataURL("image/jpeg", 0.62);
+          if (current >= 0 && (D.ai_backdrops || {})[current] === src) {
+            bgDepth.innerHTML = '<img alt="" src="' + depthCache[src] + '">';
+          }
+        } catch (exc) {
+          depthCache[src] = "";
+        }
+      };
+      img.onerror = function () { depthCache[src] = ""; };
+      img.src = src;
+      return "";
+    }
+
+    Object.keys(D.ai_backdrops || {}).forEach(function (key) {
+      const src = D.ai_backdrops[key];
+      if (!src) return;
+      const warm = new Image();
+      warm.decoding = "sync";
+      warm.src = src;
+      depthFor(src);
+    });
+
+    const particles = [];
+    for (let i = 0; i < 30; i++) {
+      const el = document.createElement("div");
+      el.className = "particle";
+      const seed = i * 97 + 31;
+      const depth = 0.55 + (seed % 5) * 0.16;
+      const size = (3 + (seed % 5) * 2.2) * depth;
+      const color = PARTICLE_COLORS[i % PARTICLE_COLORS.length];
+      el.style.width = size.toFixed(1) + "px";
+      el.style.height = size.toFixed(1) + "px";
+      el.style.background = color;
+      el.style.boxShadow =
+        "0 0 " + (8 + (seed % 7) * 3) + "px " + (2 + (seed % 4)) + "px " + color + "88";
+      dust.appendChild(el);
+      particles.push({
+        el: el,
+        x: (seed * 37) % 1080,
+        y: (seed * 53) % 2100,
+        speed: (8 + (seed % 8) * 3.5) * depth,
+        blink: (seed % 13) / 13,
+        drift: (16 + (seed % 9) * 4) * depth,
+        depth: depth
+      });
+    }
+
+    let current = -1;
+
+    function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+    function ease(t) { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); }
+
+    function sceneAt(t) {
+      for (let i = 0; i < D.scenes.length; i++) {
+        if (t < D.scenes[i].end || i === D.scenes.length - 1) return i;
+      }
+      return D.scenes.length - 1;
+    }
+
+    function backdropFor(s) {
+      const explicit = String(s.backdrop || "").toLowerCase();
+      if (KNOWN_BACKDROPS.indexOf(explicit) >= 0) return explicit;
+      const hay = (
+        (s.text || "") + " " + (s.caption || "") + " " + (s.character || "") +
+        " " + (s.keywords || "") + " " + (s.visual_prompt || "") + " " +
+        (s.character_sheet || "")
+      ).toLowerCase();
+      if (/krishna|radha|vrindavan|gokul|braj|flute|peacock|yamuna|गोकुल|वृंदावन|कृष्ण|राधा|बांसुरी|यमुना/.test(hay)) return "vrindavan";
+      if (/court|king|birbal|akbar|throne|darbar|emperor|राजा|दरबार|बीरबल|अकबर|सिंहासन/.test(hay)) return "darbar";
+      if (/forest|animal|lion|jackal|jungle|rabbit|mouse|वन|जंगल|शेर|सियार/.test(hay)) return "forest";
+      return "temple";
+    }
+
+    function shotFor(s) {
+      const raw = String(s.shot_type || "wide").toLowerCase();
+      if (raw === "ots_krishna") return "ots_speaker";
+      return CAMERA[raw] ? raw : "wide";
+    }
+
+    function motionFor(s, shot) {
+      const raw = String(s.camera_motion || "").toLowerCase();
+      return MOTION[raw] || CAMERA[shot] || CAMERA.wide;
+    }
+
+    function moodFor(s) {
+      const raw = String(s.mood_light || "").toLowerCase();
+      return MOOD[raw] ? raw : "golden_morning";
+    }
+
+    function applyScene(index) {
+      current = index;
+      const s = D.scenes[index];
+      const shot = shotFor(s);
+      const bgName = backdropFor(s);
+      const aiPlate = D.ai_backdrops && D.ai_backdrops[index];
+      const mood = moodFor(s);
+
+      if (aiPlate) {
+        bgPlate.innerHTML = '<img alt="" src="' + aiPlate + '">';
+        const depth = depthFor(aiPlate);
+        bgDepth.innerHTML = depth ? '<img alt="" src="' + depth + '">' : "";
+        bgDepth.dataset.source = "ai";
+        castEl.innerHTML = "";
+        castEl.style.opacity = "0";
+      } else {
+        // Stylized illustrated canvas: the bundled painted environments, with
+        // a graded gradient underneath if an asset is missing. The illustrated
+        // cast is composited on top — a posed character beat, never an empty
+        // two-tree canvas. The depth layer keeps the mood wash behind it.
+        bgPlate.innerHTML = assets[bgName] || assets.temple || "";
+        bgDepth.innerHTML = "";
+        bgDepth.dataset.source = "illustrated";
+        castEl.innerHTML = buildCast(castKind(s), s, index);
+        castEl.style.opacity = "1";
+      }
+      bgPlate.dataset.backdrop = bgName;
+      bgWrap.dataset.source = aiPlate ? "ai" : "illustrated";
+
+      // Continuity grade: one attribute drives the rays, ambient wash and tint.
+      stage.dataset.mood = mood;
+      const palette = MOOD[mood];
+      for (let i = 0; i < particles.length; i++) {
+        const tint = palette.dust[i % palette.dust.length];
+        particles[i].el.style.background = tint;
+        particles[i].el.style.boxShadow =
+          "0 0 " + (8 + (i % 7) * 3) + "px " + (2 + (i % 4)) + "px " + tint + "88";
+      }
+
+      const layout = AURA_LAYOUT[shot] || AURA_LAYOUT.wide;
+      aura.style.left = layout.x + "%";
+      aura.style.top = layout.y + "%";
+      aura.style.width = layout.size + "px";
+      aura.style.height = layout.size + "px";
+
+      const emotion = String(s.emotion || "curious").toLowerCase();
+      stage.style.setProperty("--rim", EMOTION_RIM[emotion] || EMOTION_RIM.curious);
+
+      const total = Math.max(1, D.scenes.length);
+      counter.textContent =
+        String(index + 1).padStart(2, "0") + " / " + String(total).padStart(2, "0");
+      const chapterText = String(s.chapter || "").slice(0, 92);
+      chapterLine.textContent = chapterText;
+      chapterLine.style.display = chapterText ? "block" : "none";
+    }
+
+    window.seek = function (t) {
+      if (!D || !D.scenes || !D.scenes.length) return;
+      const index = sceneAt(t);
+      if (index !== current) applyScene(index);
+      const s = D.scenes[index];
+      const span = Math.max(0.001, s.end - s.start);
+      const p = clamp((t - s.start) / span, 0, 1);
+      const e = ease(p);
+      const shot = shotFor(s);
+      const cam = motionFor(s, shot);
+
+      const frame = clamp(
+        Math.round(t * D.fps), 0, Math.max(0, D.amplitudes.length - 1)
+      );
+      const amp = D.amplitudes.length ? D.amplitudes[frame] : 0;
+
+      // Handheld sway keeps the frame alive without a hard cut. No rotation on
+      // the hero plate: re-rasterising it every frame dominated capture time.
+      const swayX = Math.sin(t * 0.62 + index * 1.3) * 0.32;
+      const swayY = Math.cos(t * 0.47 + index * 0.9) * 0.28;
+      const scale = cam.s0 + (cam.s1 - cam.s0) * e;
+      let px = cam.x0 + (cam.x1 - cam.x0) * e + swayX;
+      let py = cam.y0 + (cam.y1 - cam.y0) * e + swayY;
+
+      // Impact shake: a roar, a splash or a danger beat jolts the camera for the
+      // first ~0.9s of the shot, then settles. Pure translate — cheap to paint.
+      const since = Math.max(0, t - s.start);
+      const shakeBase = Math.max(
+        SHAKE_SFX[String(s.sfx || "").toLowerCase()] || 0,
+        SHAKE_EMOTION[String(s.emotion || "").toLowerCase()] || 0,
+        cam.shake || 0
+      );
+      if (shakeBase > 0 && since < 0.9) {
+        const decay = Math.pow(1 - since / 0.9, 2) * shakeBase;
+        px += Math.sin(since * 88) * 0.95 * decay;
+        py += Math.cos(since * 71) * 0.80 * decay;
+      }
+      bgWrap.style.transform =
+        "translate(" + px.toFixed(2) + "%, " + py.toFixed(2) + "%) " +
+        "scale(" + scale.toFixed(4) + ")";
+
+      // Ambient depth plane: counter-moves at 30% of the camera and breathes
+      // slightly slower. A per-element perspective tilt (only on pan shots)
+      // gives 3D depth without promoting the whole stage to a 3D compositing
+      // context — important for fast software capture.
+      const depthScale = 1.10 + (scale - 1.0) * 0.35 + Math.sin(t * 0.42) * 0.006;
+      const tilt = (cam.tilt || 0) * Math.sin(Math.PI * p);
+      const tiltXf = tilt
+        ? "perspective(1100px) rotateY(" + tilt.toFixed(2) + "deg) "
+        : "";
+      bgDepth.style.transform =
+        "translate(" + (-px * 0.30).toFixed(2) + "%, " +
+        (-py * 0.30).toFixed(2) + "%) " +
+        tiltXf +
+        "scale(" + depthScale.toFixed(4) + ")";
+
+      // Crisp white flash on the cut: full white for one frame, gone in ~180ms.
+      const flashAmt = index === 0 ? 0 : Math.max(0, 1 - since / 0.18) * 0.8;
+      flash.style.opacity = flashAmt.toFixed(3);
+
+      // Whip/dissolve: a soft light streak slides across the cut. Transform and
+      // opacity only, so it never forces a full repaint.
+      if (index > 0 && since < 0.34) {
+        const wp = since / 0.34;
+        const dir = index % 2 ? 1 : -1;
+        const travel = (dir < 0 ? -60 + wp * 260 : 60 - wp * 260);
+        sweep.style.transform =
+          "translateX(" + travel.toFixed(1) + "%) scaleX(" + (0.8 + wp * 0.9).toFixed(2) + ")";
+        sweep.style.opacity = (Math.sin(wp * Math.PI) * 0.5).toFixed(3);
+      } else if (sweep.style.opacity !== "0") {
+        sweep.style.opacity = "0";
+      }
+
+      // Depth planes without extra full-screen rasters: the plate (scale+pan),
+      // the painted cast (small foreground drift) and the far haze (fast
+      // counter-drift) → smooth 2.5D parallax at capture speed.
+      if (castEl.style.opacity !== "0") {
+        castEl.style.transform =
+          "translate(" + (px * 0.10).toFixed(2) + "%, " +
+          (py * 0.10).toFixed(2) + "%)";
+      }
+
+      // Far atmosphere drifts at a fraction of the camera move → parallax.
+      farHaze.style.transform =
+        "translate(" + (-px * 0.45).toFixed(2) + "%, " +
+        (-py * 0.45 + Math.sin(t * 0.25) * 0.9).toFixed(2) + "%)";
+
+      // Volumetric shafts sway and breathe; opacity only + slow scale.
+      rays.style.transform =
+        "translate(" + (px * 0.22).toFixed(2) + "%, " +
+        (py * 0.16).toFixed(2) + "%) scale(" + (1.02 + 0.04 * p).toFixed(3) + ")";
+
+      // Warm rim light breathes with the voice (opacity only), and the voice
+      // envelope pushes a soft glow around the active speaker.
+      const pulse = 0.5 + 0.5 * Math.sin(t * 1.35 + index);
+      const voice = Math.min(1, amp * 1.6);
+      rimLight.style.opacity = (0.24 + 0.10 * pulse + 0.30 * voice).toFixed(3);
+      sunwash.style.opacity = (0.78 + 0.12 * pulse + 0.06 * voice).toFixed(3);
+
+      // Speaker aura pulses with the spoken amplitude.
+      aura.style.opacity = (0.10 + Math.min(0.55, amp * 1.7) +
+        0.05 * Math.sin(t * 2.1)).toFixed(3);
+      aura.style.transform =
+        "translate(-50%, -50%) scale(" + (1 + amp * 0.16).toFixed(4) + ")";
+
+      // Floating dust / embers / petals, depth-sorted by speed and drift.
+      for (let i = 0; i < particles.length; i++) {
+        const part = particles[i];
+        const y = ((part.y - t * part.speed) % 2100 + 2100) % 2100 - 90;
+        const x = part.x + Math.sin(t * 0.5 + i * 0.7) * part.drift;
+        const tw = 0.55 + 0.45 * Math.sin(t * 1.6 + part.blink * 6.28);
+        part.el.style.transform =
+          "translate3d(" + x.toFixed(1) + "px," + y.toFixed(1) + "px,0) " +
+          "scale(" + (0.7 + tw * 0.5).toFixed(3) + ")";
+        part.el.style.opacity = (0.18 + 0.5 * Math.abs(tw) * part.depth).toFixed(3);
+      }
+    };
+
+    window.seek(0);
+  };
+})();
+</script>
+</body>
+</html>

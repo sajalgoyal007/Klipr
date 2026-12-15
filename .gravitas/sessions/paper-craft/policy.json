@@ -1,0 +1,7 @@
+{
+  "planning": "compact",
+  "context_depth": "dependency",
+  "verification_depth": "impact",
+  "delegation": "none",
+  "reason_codes": ["dependent-files", "medium-uncertainty", "multiple-files", "shared-module"]
+}

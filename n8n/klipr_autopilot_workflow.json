@@ -1,0 +1,120 @@
+{
+  "name": "क्लिप्र · चार घंटे का ऑटोपायलट",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 4
+            }
+          ]
+        }
+      },
+      "id": "klipr-schedule",
+      "name": "हर चार घंटे",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8001/scout",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{}",
+        "options": {
+          "timeout": 900000
+        }
+      },
+      "id": "klipr-scout",
+      "name": "वायरल विचार खोजें",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        260,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8001/produce",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{}",
+        "options": {
+          "timeout": 900000
+        }
+      },
+      "id": "klipr-produce",
+      "name": "सर्वश्रेष्ठ विचार का वीडियो",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return items.map(({json: r}) => ({json: {...r, dashboard_url: 'http://localhost:3000', notification: r.draft_id ? `नया ड्राफ़्ट तैयार: ${r.title || 'हिंदी कहानी'}। स्थिति: ${{waiting_ok:'समीक्षा के लिए तैयार',scheduled:'निर्धारित',rejected:'समीक्षा में अस्वीकृत'}[r.draft_status] || r.draft_status}। डैशबोर्ड में देखें।` : r.status === 'idle' ? 'अभी कोई विचार कतार में नहीं है।' : 'यह विचार छोड़ दिया गया।'}}));"
+      },
+      "id": "klipr-notification",
+      "name": "डैशबोर्ड ड्राफ़्ट सूचना",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        780,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "हर चार घंटे": {
+      "main": [
+        [
+          {
+            "node": "वायरल विचार खोजें",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "वायरल विचार खोजें": {
+      "main": [
+        [
+          {
+            "node": "सर्वश्रेष्ठ विचार का वीडियो",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "सर्वश्रेष्ठ विचार का वीडियो": {
+      "main": [
+        [
+          {
+            "node": "डैशबोर्ड ड्राफ़्ट सूचना",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "pinData": {},
+  "tags": []
+}
