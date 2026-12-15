@@ -35,6 +35,7 @@ services:
       N8N_PORT: 5678
       N8N_PROTOCOL: http
       NODE_ENV: production
+      KLIPR_ENGINE_URL: http://klipr-engine:8001
     volumes:
       - ./.n8n:/home/node/.n8n
     depends_on:

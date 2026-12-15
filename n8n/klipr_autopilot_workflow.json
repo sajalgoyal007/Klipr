@@ -24,7 +24,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "http://127.0.0.1:8001/scout",
+        "url": "={{ $env.KLIPR_ENGINE_URL || 'http://127.0.0.1:8001' }}/scout",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "{}",
@@ -44,7 +44,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "http://127.0.0.1:8001/produce",
+        "url": "={{ $env.KLIPR_ENGINE_URL || 'http://127.0.0.1:8001' }}/produce",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "{}",

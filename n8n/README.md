@@ -30,9 +30,11 @@ An empty queue returns `status: idle`; QA rejection retains a local MP4 with
 `draft_status: rejected`. HTTP errors fail the n8n execution rather than emitting
 a success notification. Automatic POST retries are disabled to avoid duplicate jobs.
 
-For n8n in Docker, change both request hosts to `host.docker.internal` and start
-the API with `--host 0.0.0.0` so the container can reach it. The default server is
-loopback-only. Set the final node's dashboard URL to your dashboard address.
+The workflow URLs use `KLIPR_ENGINE_URL` when set and fall back to
+`http://127.0.0.1:8001` on Windows. `docker-compose.yml` sets
+`KLIPR_ENGINE_URL=http://klipr-engine:8001`, so the same workflow works inside
+the n8n container. The engine's built-in autopilot also runs without n8n.
+Set the final node's dashboard URL to your Vercel dashboard address.
 
 ## Local craft settings
 
