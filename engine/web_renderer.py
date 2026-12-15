@@ -958,6 +958,24 @@ _BROWSER_ARGS = [
     "--font-render-hinting=none",
 ]
 
+# Render's 512MB tier needs a single renderer and no Chromium sandbox.
+_LOW_MEMORY_BROWSER_EXTRA_ARGS = [
+    "--no-sandbox",
+    "--disable-dev-shm-usage",
+    "--disable-gpu",
+    "--renderer-process-limit=1",
+]
+
+
+def _browser_args(config: Config) -> list[str]:
+    """Flags for this render only; never mutate the global default list."""
+    args = list(_BROWSER_ARGS)
+    if getattr(config, "low_memory_mode", False):
+        for flag in _LOW_MEMORY_BROWSER_EXTRA_ARGS:
+            if flag not in args:
+                args.append(flag)
+    return args
+
 
 def _capture_shard(
     html: str,
@@ -967,12 +985,15 @@ def _capture_shard(
     quality: int,
     stage_scale: float,
     viewport: tuple[int, int],
+    browser_args: list[str] | None = None,
 ) -> list[tuple[int, bytes]]:
     """Capture one contiguous run of frames in its own Chromium instance."""
     sync_playwright = _require_playwright()
     frames: list[tuple[int, bytes]] = []
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=True, args=_BROWSER_ARGS)
+        browser = playwright.chromium.launch(
+            headless=True, args=list(browser_args or _BROWSER_ARGS)
+        )
         try:
             context = browser.new_context(
                 viewport={"width": viewport[0], "height": viewport[1]},
@@ -1069,6 +1090,7 @@ def _capture_frames(
     stage_scale: float,
     viewport: tuple[int, int],
     workers: int,
+    browser_args: list[str] | None = None,
 ) -> list[bytes]:
     """Capture all frames, sharded across Chromium instances for CPU parallelism.
 
@@ -1086,7 +1108,10 @@ def _capture_frames(
     results: list[list[tuple[int, bytes]]] = []
     if len(shards) == 1:
         results = [
-            _capture_shard(html, payload, shards[0], fps, quality, stage_scale, viewport)
+            _capture_shard(
+                html, payload, shards[0], fps, quality, stage_scale, viewport,
+                browser_args,
+            )
         ]
     else:
         with ThreadPoolExecutor(max_workers=len(shards)) as pool:
@@ -1100,6 +1125,7 @@ def _capture_frames(
                     quality,
                     stage_scale,
                     viewport,
+                    browser_args,
                 )
                 for shard in shards
             ]
@@ -1350,6 +1376,7 @@ def render_web_story(
                 stage_scale,
                 (capture_w, capture_h),
                 workers,
+                _browser_args(config),
             )
             assert process.stdin is not None
             for shot in captured:

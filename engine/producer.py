@@ -133,6 +133,15 @@ def _resync_scenes_to_words(
     return scenes
 
 
+def _word_timings(
+    audio_path: Path, boundaries: list[dict[str, Any]], config: Config
+) -> list[dict[str, Any]]:
+    """Return word timings without loading Whisper in low-memory containers."""
+    if getattr(config, "low_memory_mode", False):
+        log.info("Low-memory mode: using edge-tts word boundaries (skipping faster-whisper)")
+        return list(boundaries or [])
+    return transcribe_words(audio_path, boundaries, config)
+
 
 class Producer:
     def __init__(self, db: Database | None = None, config: Config = CFG) -> None:
@@ -275,7 +284,7 @@ class Producer:
                 )
 
             # 3 — word-level timings ------------------------------------------
-            words = transcribe_words(audio_path, boundaries, self.cfg)
+            words = _word_timings(audio_path, boundaries, self.cfg)
             audio_duration = probe_duration(audio_path, self.cfg)
             if uploaded_audio is not None:
                 transcript = " ".join(

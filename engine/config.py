@@ -326,10 +326,15 @@ class Config:
     web_jpeg_quality: int = field(
         default_factory=lambda: _env_int("WEB_JPEG_QUALITY", 92)
     )
+    # Render's 512MB free tier cannot hold multiple Chromium processes plus
+    # FFmpeg. When enabled, Web capture is serialized and Whisper is skipped.
+    low_memory_mode: bool = field(
+        default_factory=lambda: _env_bool("LOW_MEMORY_MODE", False)
+    )
     # Number of parallel Chromium capture workers. Four turns a 144-frame capture
     # from ~20 s into ~8 s on a desktop CPU; capped by the core count. Eight
     # workers oversubscribes and is slower, and six is unstable when FFmpeg is
-    # muxing at the same time.
+    # muxing at the same time. Forced to 1 in low-memory mode.
     web_render_workers: int = field(
         default_factory=lambda: _env_int("WEB_RENDER_WORKERS", 4)
     )
@@ -380,6 +385,12 @@ class Config:
     # Hard product limits.
     max_daily_limit: int = 5
     target_duration_seconds: int = 35
+
+    def __post_init__(self) -> None:
+        # Frozen dataclass: override the requested worker count rather than
+        # trusting a stale WEB_RENDER_WORKERS value from an existing .env.
+        if self.low_memory_mode and self.web_render_workers != 1:
+            object.__setattr__(self, "web_render_workers", 1)
 
     def missing_supabase(self) -> list[str]:
         missing: list[str] = []

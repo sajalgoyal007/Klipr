@@ -8,6 +8,11 @@ ENV PYTHONUNBUFFERED=1 \
     FFPROBE_BIN=ffprobe \
     CAPTION_FONT="Noto Sans Devanagari"
 
+# Render's 512MB tier: build with --build-arg LOW_MEMORY_MODE=true (or set the
+# env at runtime) to serialize Chromium capture and skip the Whisper model.
+ARG LOW_MEMORY_MODE=false
+ENV LOW_MEMORY_MODE=${LOW_MEMORY_MODE}
+
 # ffmpeg for rendering; Noto fonts keep Devanagari captions crisp on Linux.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
