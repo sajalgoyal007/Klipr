@@ -2826,8 +2826,10 @@ def _format_topics(context: dict[str, Any] | None) -> str:
 
 _LOW_MEMORY_SCENE_MIN = 7
 _LOW_MEMORY_SCENE_MAX = 8
-_LOW_MEMORY_ANIMATED_WORDS = (85, 100)
-_LOW_MEMORY_MOTION_WORDS = (80, 95)
+# Edge-TTS speaks Hindi at roughly 1.75 words/second on the free tier: 62–72
+# words land at 35–42 s, which is 630–756 frames at the 18 fps capture rate.
+_LOW_MEMORY_ANIMATED_WORDS = (62, 72)
+_LOW_MEMORY_MOTION_WORDS = (62, 72)
 
 
 def _low_memory_pacing_note(
@@ -2858,7 +2860,7 @@ def _low_memory_pacing_note(
     else:
         directive = (
             f"Write exactly {_LOW_MEMORY_SCENE_MIN} or {_LOW_MEMORY_SCENE_MAX} "
-            "scenes, about 11–14 spoken words each. Do not write 10–12 scenes "
+            "scenes, about 8–10 spoken words each. Do not write 10–12 scenes "
             "and do not drag the ending."
         )
     return (
@@ -2886,7 +2888,7 @@ def _generate_animated_package(
     pacing_note = _low_memory_pacing_note(
         config, *_LOW_MEMORY_ANIMATED_WORDS
     )
-    word_low, word_high = (85, 100) if low_memory else (80, 110)
+    word_low, word_high = _LOW_MEMORY_ANIMATED_WORDS if low_memory else (80, 110)
     scene_low, scene_high = (
         (_LOW_MEMORY_SCENE_MIN, _LOW_MEMORY_SCENE_MAX) if low_memory else (10, 12)
     )
@@ -3018,7 +3020,7 @@ def _generate_motion_package(
     pacing_note = _low_memory_pacing_note(
         config, *_LOW_MEMORY_MOTION_WORDS, motion=True
     )
-    word_low, word_high = (80, 95) if low_memory else (70, 90)
+    word_low, word_high = _LOW_MEMORY_MOTION_WORDS if low_memory else (70, 90)
     scene_low, scene_high = (
         (_LOW_MEMORY_SCENE_MIN, _LOW_MEMORY_SCENE_MAX) if low_memory else (6, 6)
     )
@@ -3235,8 +3237,8 @@ def heuristic_quality(
         hook_strength += 10
 
     if motion:
-        # Motion explainers: 70–90 words normally, 80–95 on the cloud renderer.
-        word_low, word_high = (80, 95) if low_memory else (70, 90)
+        # Motion explainers: 70–90 words normally, 62–72 on the cloud renderer.
+        word_low, word_high = _LOW_MEMORY_MOTION_WORDS if low_memory else (70, 90)
         if word_low <= len(words) <= word_high:
             score += 16
         elif word_low - 10 <= len(words) <= word_high + 10:
@@ -3262,8 +3264,8 @@ def heuristic_quality(
         if re.search(r"\d|%|K\b|M\b", script):
             score += 5
     elif animated:
-        # 2D target: 95–115 words normally, 85–100 on the cloud renderer.
-        word_low, word_high = (85, 100) if low_memory else (95, 115)
+        # 2D target: 95–115 words normally, 62–72 on the cloud renderer.
+        word_low, word_high = _LOW_MEMORY_ANIMATED_WORDS if low_memory else (95, 115)
         if word_low <= len(words) <= word_high:
             score += 16
         elif word_low - 10 <= len(words) <= word_high + 10:

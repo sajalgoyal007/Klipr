@@ -129,7 +129,8 @@ class LowMemoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             frame_dir = Path(tmp) / "frames"
             with patch.object(
-                wr, "_require_playwright", return_value=FakePlaywrightManager()
+                wr, "_require_playwright",
+                return_value=lambda: FakePlaywrightManager(),
             ), patch.object(
                 wr.gc, "collect", side_effect=lambda: events.append("gc")
             ):
@@ -256,8 +257,10 @@ class LowMemoryTests(unittest.TestCase):
         )
 
     def test_llm_pacing_override_is_low_memory_only(self):
+        self.assertEqual(llm._LOW_MEMORY_ANIMATED_WORDS, (62, 72))
+        self.assertEqual(llm._LOW_MEMORY_MOTION_WORDS, (62, 72))
         low_note = llm._low_memory_pacing_note(
-            replace(CFG, low_memory_mode=True), 85, 100
+            replace(CFG, low_memory_mode=True), *llm._LOW_MEMORY_ANIMATED_WORDS
         )
         self.assertIn("7 or 8 scenes", low_note)
         self.assertIn("35–42 seconds", low_note)

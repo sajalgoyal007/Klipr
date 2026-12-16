@@ -1203,7 +1203,9 @@ def _capture_frames_to_disk(
         written += 1
 
     try:
-        playwright = sync_playwright.start()
+        # `_require_playwright()` returns the sync_playwright factory, not a
+        # manager instance; start() lives on the object it creates.
+        playwright = sync_playwright().start()
         browser = playwright.chromium.launch(
             headless=True, args=list(browser_args or _BROWSER_ARGS)
         )
