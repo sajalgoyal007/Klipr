@@ -33,8 +33,9 @@ export async function POST(request: Request) {
     const response = await fetch(engineApiUrl("/produce"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(ideaId ? { idea_id: ideaId } : {}),
+      body: JSON.stringify({ idea_id: ideaId, background: true }),
       cache: "no-store",
+      signal: AbortSignal.timeout(15000),
     });
     const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
     if (!response.ok) {

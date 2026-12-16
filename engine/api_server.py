@@ -14,9 +14,9 @@ Endpoints (127.0.0.1:8001):
 
 Autopilot (background, same process):
   AUTOPILOT_ENABLED=true
-  AUTOPILOT_INTERVAL_HOURS=4
-  AUTOPILOT_MIN_SCORE=70
-  AUTOPILOT_AUTO_PUBLISH=false (or Supabase settings.auto_publish=true)
+  AUTOPILOT_INTERVAL_HOURS=2.5
+  AUTOPILOT_MIN_SCORE=60
+  AUTOPILOT_AUTO_PUBLISH=true (Supabase settings.auto_publish overrides)
 """
 
 from __future__ import annotations
@@ -30,16 +30,29 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import urlsplit
+from studio_jobs import StudioJobs, progress
 
 log = logging.getLogger("klipr.api")
 
 
 class StudioService:
+    def eligibility(self) -> dict[str, Any]:
+        from db import Database
+        from config import CFG
+        db = Database()
+        settings = db.get_settings()
+        db.recover_stale_claims()
+        top = db.get_top_queued_ideas(limit=1)
+        return {"today": db.count_drafts_today(), "daily_limit": db.daily_limit(),
+                "enabled": settings.get("mode") == "autopilot",
+                "eligible": bool(top and int(top[0].get("story_score") or 0) >= CFG.autopilot_min_score)}
+
     def scout(self) -> dict[str, Any]:
         from db import Database
         from scout import scout_once
 
         db = Database()
+        progress("scouting")
         discovered = scout_once(db=db)
         new_ids = {row["id"] for row in discovered if row.get("id")}
         ideas = [row for row in db.get_top_queued_ideas(limit=400, pool=400)
@@ -51,6 +64,8 @@ class StudioService:
         from producer import Producer
 
         db = Database()
+        if db.count_drafts_today() >= db.daily_limit():
+            return {"status": "quota_reached"}
         if idea_id is None:
             queued = db.get_top_queued_ideas(limit=1)
             if not queued:
@@ -76,10 +91,14 @@ class StudioService:
         # Optional auto-publish when enabled by DB setting or env.
         try:
             settings = db.get_settings()
-            auto_publish = bool(settings.get("auto_publish")) or os.getenv("AUTOPILOT_AUTO_PUBLISH", "").lower() in {"1", "true", "yes"}
+            from config import CFG
+            auto_publish = settings.get("mode") == "autopilot" and settings.get("auto_publish", CFG.autopilot_auto_publish) is True
             if auto_publish and draft.get("status") in {"waiting_ok", "approved", "scheduled"}:
                 from uploader import publish_draft
+                progress("publishing")
                 result["publish"] = publish_draft(db, draft)
+                if result["publish"].get("published"):
+                    result["draft_status"] = "posted"
         except Exception as exc:
             log.warning("Auto-publish skipped/failed: %s", exc)
             result["publish"] = {"published": False, "reason": str(exc)}
@@ -90,8 +109,11 @@ def run_autopilot_cycle(service: StudioService, lock: threading.Lock, min_score:
     if not lock.acquire(blocking=False):
         return {"status": "busy"}
     try:
-        scout_result = service.scout()
         produce_result = service.produce(min_score=min_score)
+        scout_result = {"count": 0}
+        if produce_result.get("status") in {"idle", "below_threshold", "skipped"}:
+            scout_result = service.scout()
+            produce_result = service.produce(min_score=min_score)
         return {"status": "ok", "scout": {"count": scout_result.get("count", 0)}, "produce": produce_result}
     except Exception as exc:
         log.exception("Autopilot cycle failed")
@@ -103,10 +125,14 @@ def run_autopilot_cycle(service: StudioService, lock: threading.Lock, min_score:
 def _autopilot_loop(server: "StudioServer", interval_hours: float, min_score: int) -> None:
     interval = max(0.25, float(interval_hours)) * 3600
     log.info("Autopilot enabled: every %.2f hours, min_score=%s", interval_hours, min_score)
+    if server.stop_event.wait(15):
+        return
+    server.jobs.start("autopilot", boot=True)
     while not server.stop_event.is_set():
-        result = run_autopilot_cycle(server.service, server.job_lock, min_score)
-        log.info("Autopilot cycle: %s", (result.get("status"), (result.get("produce") or {}).get("status")))
+        server.next_run_at = time.time() + interval
         server.stop_event.wait(interval)
+        if not server.stop_event.is_set():
+            server.jobs.start("autopilot")
 
 
 class StudioServer(ThreadingHTTPServer):
@@ -116,6 +142,8 @@ class StudioServer(ThreadingHTTPServer):
         super().__init__(address, StudioHandler)
         self.service = service or StudioService()
         self.job_lock = threading.Lock()
+        self.jobs = StudioJobs(self.job_lock)
+        self.next_run_at: float | None = None
         self.stop_event = threading.Event()
         self.autopilot_thread: threading.Thread | None = None
 
@@ -159,6 +187,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 "status": "ok",
                 "service": "klipr",
                 "busy": self.server.job_lock.locked(),
+                "job": self.server.jobs.snapshot(),
+                "next_run_at": self.server.next_run_at,
                 "autopilot": bool(
                     self.server.autopilot_thread and self.server.autopilot_thread.is_alive()
                 ),
@@ -179,7 +209,7 @@ class StudioHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
-        if path not in {"/scout", "/produce"}:
+        if path not in {"/scout", "/produce", "/autopilot"}:
             return self._reply(404, {"error": "Not found"})
         try:
             size = int(self.headers.get("Content-Length", "0"))
@@ -193,20 +223,24 @@ class StudioHandler(BaseHTTPRequestHandler):
                 raise ValueError("idea_id must be a positive integer")
         except (ValueError, UnicodeError) as exc:
             return self._reply(400, {"error": str(exc)})
+        if type(self.server.service) is StudioService or body.get("background") is True or path == "/autopilot":
+            result = self.server.jobs.start(path.lstrip("/"), idea_id)
+            return self._reply(409 if result["status"] == "busy" else 202, result)
         if not self.server.job_lock.acquire(blocking=False):
-            return self._reply(409, {"error": "A studio job is already running"})
+            return self._reply(409, {"error": "A studio job is already running. Try again in a moment."})
+        status, payload = 500, {"error": "Studio job failed. Check the engine logs for details."}
         try:
-            result = self.server.service.scout() if path == "/scout" else self.server.service.produce(idea_id)
-            self._reply(200, result)
+            payload = self.server.service.scout() if path == "/scout" else self.server.service.produce(idea_id)
+            status = 200
         except LookupError as exc:
-            self._reply(404, {"error": str(exc)})
+            status, payload = 404, {"error": str(exc)}
         except ValueError as exc:
-            self._reply(409, {"error": str(exc)})
+            status, payload = 409, {"error": str(exc)}
         except Exception:
             log.exception("Studio job failed")
-            self._reply(500, {"error": "Studio job failed; see engine logs"})
         finally:
             self.server.job_lock.release()
+        self._reply(status, payload)
 
 
 def main() -> None:
@@ -215,12 +249,32 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=int(os.getenv("PORT", "8001")))
     parser.add_argument("--once", action="store_true", help="Run one autopilot cycle and exit")
     parser.add_argument("--no-autopilot", action="store_true", help="Serve API only")
+    parser.add_argument("--job", choices=("scout", "produce", "autopilot"))
+    parser.add_argument("--idea-id", type=int)
+    parser.add_argument("--boot", action="store_true")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     from config import CFG
     service = StudioService()
-    min_score = int(getattr(CFG, "autopilot_min_score", 70) or 70)
+    min_score = CFG.autopilot_min_score
+    if args.job:
+        try:
+            if args.job == "autopilot":
+                eligible = service.eligibility()
+                if not eligible["enabled"] or eligible["today"] >= eligible["daily_limit"] or (args.boot and not eligible["eligible"]):
+                    result = {"status": "idle", **eligible}
+                else:
+                    result = run_autopilot_cycle(service, threading.Lock(), min_score)
+            elif args.job == "scout":
+                result = service.scout()
+            else:
+                result = service.produce(args.idea_id)
+            print(json.dumps({"result": result}), flush=True)
+        except Exception:
+            log.exception("Background job failed")
+            raise SystemExit(1)
+        return
     if args.once:
         lock = threading.Lock()
         print(json.dumps(run_autopilot_cycle(service, lock, min_score), ensure_ascii=False))
@@ -229,7 +283,7 @@ def main() -> None:
     server = StudioServer((args.host, args.port), service=service)
     autopilot_enabled = (not args.no_autopilot) and bool(getattr(CFG, "autopilot_enabled", True))
     if autopilot_enabled:
-        interval = float(getattr(CFG, "autopilot_interval_hours", 4.0) or 4.0)
+        interval = CFG.autopilot_interval_hours
         t = threading.Thread(target=_autopilot_loop, args=(server, interval, min_score), daemon=True, name="klipr-autopilot")
         server.autopilot_thread = t
         t.start()
@@ -240,6 +294,7 @@ def main() -> None:
         pass
     finally:
         server.stop_event.set()
+        server.jobs.close()
         server.server_close()
 
 

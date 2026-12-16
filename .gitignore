@@ -35,3 +35,4 @@ engine/output/*.mp4
 .n8n/
 .cache/
 *.log
+supabase/.temp/

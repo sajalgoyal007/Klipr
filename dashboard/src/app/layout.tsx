@@ -23,14 +23,11 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link
-          href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap"
+          href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+Devanagari:wght@400;600;700&display=swap"
           rel="stylesheet"
         />
       </head>
       <body className="min-h-screen overflow-x-hidden">
-        <div className="pointer-events-none fixed inset-0 -z-20 bg-[#07080a]" />
-        <div className="pointer-events-none fixed inset-0 -z-10 bg-[radial-gradient(ellipse_70%_50%_at_18%_-10%,rgba(200,255,63,0.11),transparent_60%),radial-gradient(ellipse_55%_45%_at_100%_0%,rgba(98,182,255,0.07),transparent_60%)]" />
-        <div className="app-grid pointer-events-none fixed inset-0 -z-10" />
         {children}
       </body>
     </html>

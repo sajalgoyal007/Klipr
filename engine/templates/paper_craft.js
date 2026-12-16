@@ -204,7 +204,16 @@
       const s=D.scenes[index], p=clamp((t-s.start)/Math.max(.1,s.end-s.start),0,1), since=Math.max(0,t-s.start);
       const amp=(D.amplitudes||[])[Math.min((D.amplitudes||[]).length-1,Math.floor(t*D.fps))]||0;
       const pan=(s.camera_motion==="pan_left"?-1:1)*(p-.5)*36;
-      c.save();c.globalAlpha=opacity; background(s,t,pan);
+      // Canvas projection mirrors perspective(1200px), so the depth is baked
+      // into toDataURL frames as well as browser screenshots. All motion is seek-based.
+      const dolly=24*Math.sin(p*Math.PI*.5), focal=1200;
+      function plane(z,draw){
+        const projection=focal/(focal-z-dolly);
+        c.save();c.translate(540,960);c.scale(projection,projection);
+        c.translate(-540+pan*z/240,-960);draw();c.restore();
+      }
+      c.save();c.globalAlpha=opacity;
+      background(s,t,pan*.25);
       c.save();c.translate(540,1000);
       const zoom=s.camera_motion==="push_in"?1+p*.065:s.camera_motion==="pull_back"?1.065-p*.065:1;
       c.scale(zoom,zoom);c.translate(-540+pan*.35,-1000);
@@ -214,18 +223,18 @@
       cast.forEach((a,i)=>{
         const count=cast.length;const x=count===1?440:count===2?300+i*480:220+i*325;
         const scale=count===1?1.65:count===2?1.38:1.12;
-        actors.push(actor(a,s,t,amp,x,1090,scale));
+        plane(18+i*14,()=>actors.push(actor(a,s,t,amp,x,1090,scale)));
       });
-      if(s.prop!=="spotlight"&&s.prop!=="none")prop(s,t,p);
+      if(s.prop!=="spotlight"&&s.prop!=="none")plane(62,()=>prop(s,t,p));
       c.restore();
       // A few near-plane paper flecks: deterministic positions, no timers.
       for(let i=0;i<12;i++) {
         const x=(i*109+Math.sin(t+i)*14)%1080,y=(420+i*101-t*(7+i%4))%1050;
-        c.save();c.translate(x,y);c.rotate(t*.22+i);c.fillStyle=s.mood_light==="tense_crimson"?"#d38464":"#e7c477";c.globalAlpha=opacity*.5;c.fillRect(-3,-5,6,10);c.restore();
+        plane(110,()=>{c.save();c.translate(x,y);c.rotate(t*.22+i);c.fillStyle=s.mood_light==="tense_crimson"?"#d38464":"#e7c477";c.globalAlpha=opacity*.5;c.fillRect(-3,-5,6,10);c.restore();});
       }
       text("कागज़ की कहानी",250,104,29, s.stage==="night"?PAPER:INK,390);
       text(hi(index+1)+" / "+hi(D.scenes.length),917,104,28,s.stage==="night"?PAPER:INK,180);
-      c.save();c.translate(540,255-36*(1-ease(since/.25))+Math.sin(t*1.4)*4);c.rotate(Math.sin(t*.8)*.012);
+      c.save();c.translate(540,255-36*(1-ease(since/.25))+Math.sin(t*1.4)*4);c.transform(1,Math.sin(t*.7)*.018,Math.cos(t*.5)*.015,1,0,0);c.rotate(Math.sin(t*.8)*.012);
       paper(-414,-90,828,180,"#f8edcf");c.fillStyle="rgba(176,144,90,.26)";c.fillRect(-319,-106,117,35);c.fillRect(212,-106,117,35);
       text(s.badge||"असली सच",0,1,64,INK,750);c.restore();
       paper(74,1470,932,234,"#fff1d3");

@@ -49,6 +49,10 @@ from utils import clamp, setup_logging, truncate
 log = logging.getLogger("klipr.scout")
 
 
+class CloudFallback(Exception):
+    """Stop the entire yt-dlp pass after its first bot challenge."""
+
+
 def _slug(text: str, limit: int = 32) -> str:
     value = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
     return (value or "general")[:limit]
@@ -124,12 +128,12 @@ class _BotCheckLogHandler(logging.Handler):
     def __init__(self, state: _ScoutPass) -> None:
         super().__init__()
         self._state = state
+        self._thread_id = threading.get_ident()
 
     def emit(self, record: logging.LogRecord) -> None:
-        try:
-            self._state.observe(record.getMessage())
-        except Exception:  # logging handlers must never break the scout
-            pass
+        if record.thread != self._thread_id:
+            return
+        self._state.observe(record.getMessage())
 
 
 def _call_ytdlp(
@@ -147,16 +151,21 @@ def _call_ytdlp(
     """
     empty = fallback() if callable(fallback) else fallback
     if state is not None and state.ytdlp_blocked:
-        return empty
+        raise CloudFallback()
 
     name = getattr(fn, "__name__", "yt-dlp")
 
     def invoke() -> Any:
         try:
-            return fn(*args, **kwargs)
+            value = fn(*args, **kwargs)
+            if state and state.ytdlp_blocked:
+                raise CloudFallback()
+            return value
         except Exception as exc:
             if state is not None:
                 state.observe(exc)
+            if isinstance(exc, CloudFallback) or (state and state.ytdlp_blocked):
+                raise CloudFallback() from exc
             log.warning("yt-dlp helper %s failed: %s", name, exc)
             return empty
 
@@ -339,7 +348,7 @@ def _record(
     """Score a candidate, then insert it as queued or skipped with a reason."""
     hash_value = topic_hash(payload["title"], niche)
     duplicate = hash_value in seen_hashes or brain.find_duplicate(payload["title"], niche)
-    score = story_score(
+    score = payload.get("story_score") if "story_score" in payload else story_score(
         str(payload.get("title") or ""),
         payload.get("transcript"),
         float(payload.get("velocity_multiplier") or 0),
@@ -822,7 +831,7 @@ def curate_daily_top(
     Everything below the cut is marked `skipped` with an explicit score reason so
     the dashboard shows exactly why a candidate did not become a video.
     """
-    limit = max(1, min(5, int(top_n or config.daily_top_n)))
+    limit = max(1, min(config.max_daily_limit, int(top_n or config.daily_top_n)))
     queued = db.get_queued_ideas(limit=400)
     queued.sort(
         key=lambda row: (
@@ -894,7 +903,7 @@ def _spider_queries(
     return deduped[:12]
 
 
-def scout_once(
+def _scout_full(
     db: Database | None = None,
     config: Config = CFG,
     dry_run: bool = False,
@@ -995,6 +1004,58 @@ def scout_once(
     finally:
         media_log.removeHandler(bot_handler)
         bot_handler.close()
+
+
+def cloud_story_score(title: str, summary: str, source: str) -> int:
+    """Calibrate useful snippets without inventing view counts or velocity.
+
+    Thin/listicle snippets stay below the publishing floor. Substantive stories
+    start at 65 and rise with independent story signals and Hindi specificity.
+    """
+    text = f"{title} {summary}".lower()
+    hits = sum(signal in text for signal in STORY_SIGNALS)
+    if len(title.strip()) < 16 or any(h in title.lower() for h in LISTICLE_HINTS):
+        return 40
+    if not hits and len(summary.split()) < 12:
+        return 52
+    return min(95, 65 + min(18, hits * 3) + (6 if re.search(r"[\u0900-\u097f]", text) else 0)
+               + (3 if "?" in title or re.search(r"\d", title) else 0) + (3 if source == "news" else 0))
+
+
+def _cloud_pass(db: Database, config: Config, dry_run: bool, niche: str | None) -> list[dict[str, Any]]:
+    from cloud_scout import discover
+    query = niche or config.news_niches[int(time.time() // 3600) % max(1, len(config.news_niches))] if config.news_niches else (niche or "भारत रहस्य")
+    subreddit = (config.reddit_subreddits or ("Damnthatsinteresting",))[0]
+    candidates = discover(query, subreddit)
+    brain, seen = Brain(db), set()
+    rows = []
+    for entry in sorted(candidates, key=lambda e: cloud_story_score(e["title"], e.get("summary", ""), e["source_type"]), reverse=True)[:16]:
+        source = entry["source_type"]
+        source_id = entry["id"] if source == "youtube" else source + ":" + topic_hash(entry["title"], query)[:24]
+        if source_id in db.existing_source_ids([source_id]):
+            continue
+        row = _record(db, brain, seen, {
+            "source_video_id": source_id, "title": truncate(entry["title"], 240),
+            "transcript": truncate(entry.get("summary", ""), 3000) or None,
+            "source_type": source, "views": 0, "velocity_multiplier": 0,
+            "story_score": cloud_story_score(entry["title"], entry.get("summary", ""), source),
+        }, query, dry_run, config)
+        if row:
+            rows.append(row)
+    curate_daily_top(db, config, dry_run)
+    return rows
+
+
+def scout_once(db: Database | None = None, config: Config = CFG, dry_run: bool = False,
+               niche: str | None = None) -> list[dict[str, Any]]:
+    db = db or Database(config)
+    if config.low_memory_mode or os.getenv("RENDER"):
+        return _cloud_pass(db, config, dry_run, niche)
+    try:
+        return _scout_full(db, config, dry_run, niche)
+    except CloudFallback:
+        log.info("Bot challenge: switching to HTTP snippets for this pass")
+        return _cloud_pass(db, config, dry_run, niche)
 
 
 def main() -> int:

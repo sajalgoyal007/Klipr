@@ -9,12 +9,14 @@ from __future__ import annotations
 import logging
 import os
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
 import requests
 
 from db import Database
+from config import CFG
 
 log = logging.getLogger("klipr.uploader")
 TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
@@ -83,11 +85,15 @@ def _video_bytes(db: Database, draft: dict[str, Any]) -> bytes:
 def publish_draft(db: Database, draft: dict[str, Any]) -> dict[str, Any]:
     settings = db.get_settings()
     # auto_publish can be controlled by DB setting or env.
-    auto_publish = bool(settings.get("auto_publish")) or os.getenv("AUTOPILOT_AUTO_PUBLISH", "").lower() in {"1", "true", "yes"}
-    if not auto_publish:
+    auto_publish = settings.get("auto_publish", CFG.autopilot_auto_publish) is True
+    if not auto_publish or settings.get("mode") != "autopilot":
         return {"published": False, "reason": "auto_publish disabled"}
     if not settings.get("youtube_connected"):
         return {"published": False, "reason": "youtube not connected"}
+    if draft.get("youtube_video_id") or draft.get("status") == "posted":
+        return {"published": False, "reason": "already published"}
+    if draft.get("status") == "rejected":
+        return {"published": False, "reason": "QA rejected"}
     tokens = settings.get("youtube_tokens") or {}
     if not isinstance(tokens, dict):
         tokens = {}
@@ -95,6 +101,11 @@ def publish_draft(db: Database, draft: dict[str, Any]) -> dict[str, Any]:
     video = _video_bytes(db, draft)
     if len(video) < 10_000:
         raise RuntimeError("Video file is empty or truncated.")
+    claim = uuid.uuid4().hex
+    claimed = db.client.table("drafts").update({"publication_claim": claim}).eq(
+        "id", draft["id"]).is_("publication_claim", "null").is_("youtube_video_id", "null").neq("status", "rejected").execute().data
+    if not claimed:
+        return {"published": False, "reason": "publication already claimed"}
     description = str(draft.get("description") or "").strip()
     if "#shorts" not in description.lower():
         description = (description + "\n\n#Shorts").strip()
@@ -115,6 +126,7 @@ def publish_draft(db: Database, draft: dict[str, Any]) -> dict[str, Any]:
         "X-Upload-Content-Length": str(len(video)),
     }, json=metadata, timeout=60)
     if not session.ok:
+        db.update_draft(draft["id"], {"publication_claim": None})
         raise RuntimeError(f"YouTube upload init failed: {_google_error(session)}")
     upload_url = session.headers.get("location")
     if not upload_url:

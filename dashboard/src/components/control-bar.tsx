@@ -46,7 +46,7 @@ export function ControlBar({
   const motion = settings.video_mode === "motion_graphics";
 
   return (
-    <header className="sticky top-0 z-40 border-b border-white/[0.06] bg-[#07080a]/80 backdrop-blur-xl">
+    <header className="studio-header border-b border-white/[0.06]">
       <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-acid/40 to-transparent" />
       <div className="mx-auto flex max-w-[1500px] flex-col gap-4 px-4 py-3.5 sm:px-6 lg:flex-row lg:items-center lg:justify-between lg:gap-6">
         <div className="flex items-center justify-between gap-4 lg:justify-start">
@@ -71,7 +71,7 @@ export function ControlBar({
                 scoutActive ? "animate-pulseSoft bg-acid glow-dot" : "bg-white/25",
               )}
             />
-            {scoutActive ? "Scout Active" : "Scout Idle"}
+            {scoutActive ? `${activeChannels} sources tracked` : "Open discovery"}
           </div>
           <span className="hidden text-[11px] text-white/25 xl:block">
             Zero-cost autonomous pipeline
@@ -190,7 +190,7 @@ export function ControlBar({
                 className="h-7 cursor-pointer appearance-none rounded-lg border border-white/[0.07] bg-white/[0.04] pl-2.5 pr-7 text-xs font-bold text-white outline-none transition hover:bg-white/[0.08] focus:border-acid/40"
                 aria-label="Daily generation limit"
               >
-                {[1, 2, 3, 4, 5].map((value) => (
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((value) => (
                   <option key={value} value={value} className="bg-[#0d0f14] text-white">
                     {value} / day
                   </option>

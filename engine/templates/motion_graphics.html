@@ -16,6 +16,8 @@
     background: var(--canvas);
     color: var(--ink);
     transition: none;
+    perspective: 1200px;
+    transform-style: preserve-3d;
   }
   #stage[data-theme="light"] {
     --canvas: #F8FAFC; --ink: #0F172A; --muted: #64748B; --card: #FFFFFF;
@@ -35,6 +37,7 @@
   }
 
   #grid {
+    transform: translateZ(-90px) scale(1.1);
     position: absolute; inset: 0; opacity: 0.5;
     background-image:
       linear-gradient(to right, var(--line) 1px, transparent 1px),
@@ -527,15 +530,17 @@
       var pop = p < 0.24 ? easeOutBack(p / 0.24) : 1;
       var scale = 0.86 + 0.14 * pop;
       var opacity = clamp(p / 0.10, 0, 1);
-      card.style.transform = "scale(" + scale.toFixed(4) + ") translateY(" + ((1 - pop) * 46).toFixed(2) + "px)";
+      const dolly = Math.sin(p * Math.PI * .5) * 16;
+      const tiltX = Math.sin(t * .5) * 1.25, tiltY = Math.cos(t * .45) * 1.8;
+      card.style.transform = "perspective(1200px) translateZ(" + dolly.toFixed(2) + "px) rotateX(" + tiltX.toFixed(2) + "deg) rotateY(" + tiltY.toFixed(2) + "deg) scale(" + scale.toFixed(4) + ") translateY(" + ((1 - pop) * 46).toFixed(2) + "px)";
       card.style.opacity = opacity.toFixed(3);
       flash.style.opacity = (0.42 * clamp(1 - p / 0.12, 0, 1)).toFixed(3);
       sweep.style.opacity = (0.9 * clamp(1 - p / 0.2, 0, 1)).toFixed(3);
       sweep.style.transform = "translateY(" + (240 + 200 * clamp(1 - p / 0.2, 0, 1)).toFixed(1) + "px)";
 
       // Living background orbs.
-      orbA.style.transform = "translate(" + (Math.sin(t * 0.32) * 34).toFixed(1) + "px," + (Math.cos(t * 0.28) * 28).toFixed(1) + "px)";
-      orbB.style.transform = "translate(" + (Math.cos(t * 0.26) * 40).toFixed(1) + "px," + (Math.sin(t * 0.34) * 26).toFixed(1) + "px)";
+      orbA.style.transform = "translateZ(-100px) translate(" + (Math.sin(t * 0.32) * 34).toFixed(1) + "px," + (Math.cos(t * 0.28) * 28).toFixed(1) + "px)";
+      orbB.style.transform = "translateZ(-50px) translate(" + (Math.cos(t * 0.26) * 40).toFixed(1) + "px," + (Math.sin(t * 0.34) * 26).toFixed(1) + "px)";
       orbC.style.transform = "translate(" + (Math.sin(t * 0.4 + 1.2) * 46).toFixed(1) + "px," + (Math.cos(t * 0.3 + 0.6) * 34).toFixed(1) + "px)";
 
       // Kinetic word highlight follows the real caption token boundaries.

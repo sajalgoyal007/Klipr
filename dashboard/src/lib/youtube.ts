@@ -218,6 +218,11 @@ export async function publishDraft(
   const tokens = (settings.youtube_tokens ?? {}) as YouTubeTokens;
   const accessToken = await getValidAccessToken(sb, tokens);
   const bytes = await loadVideoBytes(sb, draft);
+  const { data: claimed, error: claimError } = await sb.from("drafts")
+    .update({ publication_claim: crypto.randomUUID() }).eq("id", draft.id)
+    .is("publication_claim", null).is("youtube_video_id", null).neq("status", "rejected")
+    .select("id").maybeSingle();
+  if (claimError || !claimed) throw new Error("Draft already published, rejected, or publication is in progress. Check its upload before retrying.");
   const videoId = await uploadToYouTube(accessToken, draft, bytes);
 
   const { data: updated, error: updateError } = await sb
@@ -250,6 +255,8 @@ export async function publishDueDrafts(limit = 5): Promise<{
 }> {
   const { supabaseAdmin } = await import("./supabase");
   const sb = supabaseAdmin();
+  const { data: settings } = await sb.from("settings").select("mode,auto_publish").eq("id", 1).maybeSingle();
+  if (settings?.mode !== "autopilot" || settings?.auto_publish !== true) return { processed: 0, posted: 0, results: [] };
   const now = new Date().toISOString();
 
   const { data: drafts, error } = await sb

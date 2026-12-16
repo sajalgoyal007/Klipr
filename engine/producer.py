@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import re
 import shutil
 import sys
@@ -48,6 +49,7 @@ from media import (
 from render import render_video
 from utils import setup_logging, truncate, utc_now
 from web_renderer import render_web_story
+from studio_jobs import progress
 
 log = logging.getLogger("klipr.producer")
 
@@ -173,7 +175,10 @@ class Producer:
             log.info("Idea %s duplicates a Brain memory — skipping", idea_id)
             return None
 
-        self.db.set_idea_status(idea_id, "processing")
+        job_id = os.getenv("KLIPR_JOB_ID") or uuid.uuid4().hex
+        if not self.db.claim_idea(idea_id, job_id):
+            log.info("Idea already claimed or daily capacity exhausted")
+            return None
         workdir = Path(tempfile.mkdtemp(prefix=f"idea-{idea_id}-", dir=self._ensure_temp()))
         animated = video_mode == "animated_2d"
         motion = video_mode == "motion_graphics"
@@ -189,6 +194,7 @@ class Producer:
         )
 
         try:
+            progress("scripting", idea_id=idea_id)
             # 1 — 4-act story + scene tags (Brain-guided) -----------------------
             package = generate_package(
                 idea, niche=niche, config=self.cfg, brain_context=context,
@@ -312,6 +318,7 @@ class Producer:
             first_hook = str(scenes[0].get("text") or "") if scenes else ""
             log.info("Voiceover %.1fs · %s words", audio_duration, len(words))
 
+            progress("rendering", idea_id=idea_id)
             if web_mode:
                 # 4a — headless Chromium engine: illustrated vector katha or
                 # motion-graphics cards, piped straight into FFmpeg.
@@ -354,6 +361,7 @@ class Producer:
                     scenes, words, audio_path, clip_paths, workdir / "reel.mp4", self.cfg
                 )
 
+            progress("quality_check", idea_id=idea_id)
             # 6 — QA Controller: runs BEFORE any draft is queued ----------------
             # Reuse the pre-render script verdict: rendering does not change the
             # script, so re-judging it here just lets a second LLM contradict a
@@ -373,6 +381,14 @@ class Producer:
             autopilot = settings.get("mode") == "autopilot"
             slots = settings.get("posting_slots") or ["10:00"]
 
+            # Persist every finished render, including rejected previews; QA
+            # still controls publishing eligibility, not storage durability.
+            progress("storing", idea_id=idea_id)
+            object_path = f"idea-{idea_id}/{uuid.uuid4().hex}.mp4"
+            video_url = self.db.upload_video(reel, object_path)
+            if not video_url:
+                raise RuntimeError("Supabase Storage upload returned no URL")
+
             if not verdict["passed"]:
                 # Block upload and schedule. Keep a rejected draft so the human
                 # can see exactly why the Manager Agent stopped it.
@@ -383,7 +399,7 @@ class Producer:
                         "description": package["description"],
                         "tags": package["tags"],
                         "script": script,
-                        "video_url": None,
+                        "video_url": video_url,
                         "status": "rejected",
                         "scheduled_for": None,
                         "video_mode": video_mode,
@@ -405,13 +421,6 @@ class Producer:
             archive = self.cfg.output_dir / f"idea-{idea_id}-{_safe_slug(package['title'])}.mp4"
             shutil.copy2(reel, archive)
             log.info("Local archive: %s (%.1f MB)", archive, bytes_to_mb(reel.stat().st_size))
-
-            object_path = f"idea-{idea_id}/{uuid.uuid4().hex}.mp4"
-            video_url = self.db.upload_video(reel, object_path)
-            if not video_url:
-                video_url = self.db.signed_video_url(object_path)
-            if not video_url:
-                raise RuntimeError("Supabase Storage upload returned no URL")
 
             # 8 — create the approved/scheduled draft ---------------------------
             scheduled_for = next_free_slot(self.db, slots) if autopilot else None

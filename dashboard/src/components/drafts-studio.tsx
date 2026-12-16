@@ -24,6 +24,7 @@ import {
   VelocityBadge,
 } from "@/components/ui";
 import { formatSlotLabel } from "@/lib/schedule";
+import { Tilt3DCard, KineticCounter } from "./studio-motion";
 import { cn, formatNumber, parseTags, truncate, youtubeWatchUrl } from "@/lib/utils";
 import type { Draft, DraftStatus, ViralIdea } from "@/lib/types";
 
@@ -245,8 +246,8 @@ function DraftCard({
   }, [draft.script]);
 
   return (
-    <article className="panel group overflow-hidden transition-all duration-300 hover:border-white/[0.13] hover:shadow-[0_36px_90px_-46px_rgba(200,255,63,0.22)]">
-      <div className="relative aspect-[9/16] w-full overflow-hidden bg-black">
+    <Tilt3DCard className="panel draft-spatial-card group overflow-hidden">
+      <div className="draft-phone-frame relative aspect-[9/16] w-full overflow-hidden bg-black">
         {draft.video_url ? (
           <video
             src={draft.video_url}
@@ -309,7 +310,7 @@ function DraftCard({
               <Eye className="h-2.5 w-2.5" /> Views
             </p>
             <p className="text-[11px] font-semibold text-white/60">
-              {formatNumber(idea?.views)}
+              <KineticCounter value={Number(idea?.views ?? 0)} />
             </p>
           </div>
         </div>
@@ -410,7 +411,7 @@ function DraftCard({
           )}
         </div>
       </div>
-    </article>
+    </Tilt3DCard>
   );
 }
 
@@ -522,10 +523,10 @@ export function DraftsStudio({
         eyebrow="Drafts & Studio"
         title={
           <>
-            Review, polish, <span className="text-acid">ship.</span>
+            The screening room.
           </>
         }
-        description="Every Short is rendered vertically at 1080×1920 with word-timed captions. Edit the metadata inline, then approve, post, or reject."
+        description="Your films, from first cut to final upload. Play a render, refine its story, or follow it to YouTube."
         actions={
           <div className="flex items-center gap-2 rounded-xl border border-white/[0.07] bg-white/[0.02] px-3 py-2 text-[10px] text-white/40">
             <span className="font-semibold text-amber-200">{waiting}</span> waiting

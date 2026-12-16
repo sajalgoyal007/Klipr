@@ -232,12 +232,13 @@ class Config:
     scout_auto_mode: bool = field(
         default_factory=lambda: _env_bool("SCOUT_AUTO_MODE", True)
     )
-    daily_top_n: int = field(default_factory=lambda: _env_int("DAILY_TOP_N", 5))
+    daily_top_n: int = field(default_factory=lambda: _env_int("DAILY_TOP_N", 8))
+    daily_video_limit: int = field(default_factory=lambda: _env_int("DAILY_VIDEO_LIMIT", 8))
     min_story_score: int = field(default_factory=lambda: _env_int("MIN_STORY_SCORE", 40))
     autopilot_enabled: bool = field(default_factory=lambda: _env_bool("AUTOPILOT_ENABLED", True))
-    autopilot_interval_hours: float = field(default_factory=lambda: _env_float("AUTOPILOT_INTERVAL_HOURS", 4.0))
-    autopilot_min_score: int = field(default_factory=lambda: _env_int("AUTOPILOT_MIN_SCORE", 70))
-    autopilot_auto_publish: bool = field(default_factory=lambda: _env_bool("AUTOPILOT_AUTO_PUBLISH", False))
+    autopilot_interval_hours: float = field(default_factory=lambda: _env_float("AUTOPILOT_INTERVAL_HOURS", 2.5))
+    autopilot_min_score: int = field(default_factory=lambda: _env_int("AUTOPILOT_MIN_SCORE", 60))
+    autopilot_auto_publish: bool = field(default_factory=lambda: _env_bool("AUTOPILOT_AUTO_PUBLISH", True))
 
     # QA Controller.
     qa_min_score: int = field(default_factory=lambda: _env_int("QA_MIN_SCORE", 60))
@@ -383,7 +384,7 @@ class Config:
     log_level: str = field(default_factory=lambda: _env("LOG_LEVEL", "INFO").upper())
 
     # Hard product limits.
-    max_daily_limit: int = 5
+    max_daily_limit: int = 8
     target_duration_seconds: int = 35
 
     def __post_init__(self) -> None:

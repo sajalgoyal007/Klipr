@@ -3,6 +3,7 @@
 supabase>=2.6.0
 python-dotenv>=1.0.1
 requests>=2.31.0
+feedparser>=6.0.0
 yt-dlp>=2024.8.6
 edge-tts>=6.1.12
 faster-whisper>=1.0.3

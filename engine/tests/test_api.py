@@ -70,6 +70,8 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(requests.post(self.url+"/produce",json={},timeout=5).status_code,200)
     def test_service_uses_ranked_queue_and_returns_archive(self):
         db=Mock();db.get_top_queued_ideas.return_value=[{"id":91}];db.get_idea.return_value={"status":"queued"}
+        db.count_drafts_today.return_value=0;db.daily_limit.return_value=8
+        db.get_settings.return_value={"mode":"ask_first","auto_publish":False}
         producer=Mock();producer.run.return_value={"id":4,"status":"waiting_ok","mp4_path":"C:/out/91.mp4"}
         with patch("db.Database",return_value=db), patch("producer.Producer",return_value=producer):
             result=StudioService().produce()
@@ -77,6 +79,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(result["mp4_path"],"C:/out/91.mp4")
     def test_empty_queue_returns_idle(self):
         db=Mock();db.get_top_queued_ideas.return_value=[]
+        db.count_drafts_today.return_value=0;db.daily_limit.return_value=8
         with patch("db.Database",return_value=db):self.assertEqual(StudioService().produce()["status"],"idle")
 
 

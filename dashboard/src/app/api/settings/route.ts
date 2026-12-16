@@ -8,6 +8,7 @@ export const dynamic = "force-dynamic";
 interface SettingsBody {
   mode?: unknown;
   daily_limit?: unknown;
+  auto_publish?: unknown;
   posting_slots?: unknown;
   video_mode?: unknown;
   disconnect_youtube?: unknown;
@@ -25,6 +26,10 @@ export async function PATCH(request: Request) {
   }
 
   const patch: Record<string, unknown> = {};
+  if (body.auto_publish !== undefined) {
+    if (typeof body.auto_publish !== "boolean") return jsonError("auto_publish must be a boolean");
+    patch.auto_publish = body.auto_publish;
+  }
 
   if (body.mode !== undefined) {
     if (body.mode !== "ask_first" && body.mode !== "autopilot") {
@@ -35,8 +40,8 @@ export async function PATCH(request: Request) {
 
   if (body.daily_limit !== undefined) {
     const limit = Number(body.daily_limit);
-    if (!Number.isInteger(limit) || limit < 1 || limit > 5) {
-      return jsonError("daily_limit must be an integer between 1 and 5");
+    if (!Number.isInteger(limit) || limit < 1 || limit > 8) {
+      return jsonError("daily_limit must be an integer between 1 and 8");
     }
     patch.daily_limit = limit;
   }

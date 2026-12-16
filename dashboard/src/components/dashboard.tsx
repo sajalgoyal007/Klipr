@@ -17,6 +17,7 @@ import { ViralRadar } from "@/components/viral-radar";
 import { AutopilotGrid } from "@/components/autopilot-grid";
 import { BrainController } from "@/components/brain-controller";
 import { Connections } from "@/components/connections";
+import { Studio3DHero } from "@/components/Studio3DHero";
 import { Toast, type ToastKind } from "@/components/ui";
 import { apiFetch } from "@/lib/http";
 import { cn } from "@/lib/utils";
@@ -162,7 +163,7 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
 
   const changeSettings = useCallback(
     async (
-      patch: Partial<{ mode: Mode; daily_limit: number; video_mode: VideoMode }>,
+      patch: Partial<{ mode: Mode; daily_limit: number; video_mode: VideoMode; auto_publish: boolean }>,
       message: string,
     ) => {
       const previous = snapshot.settings;
@@ -356,6 +357,8 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
       "produce-now",
       () => apiFetch<ProduceResponse>("/api/produce", { method: "POST", body: "{}" }),
       (payload) => {
+        if (payload.status === "accepted") return "Production started. Follow the live pipeline above.";
+        if (payload.status === "quota_reached") return "Today's production target is complete.";
         if (payload.status === "idle") return "No queued ideas yet. Scout first.";
         if (payload.status === "below_threshold") {
           return `No idea scored high enough yet${payload.idea_id ? ` (idea ${payload.idea_id})` : ""}.`;
@@ -502,6 +505,11 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
           )
         }
       />
+
+      <Studio3DHero snapshot={snapshot} busy={busyKeys.has("produce-now") || busyKeys.has("autopilot-cycle")}
+        settingsBusy={busyKeys.has("settings")} onProduce={() => void produceNow()}
+        onCycle={() => void withBusy("autopilot-cycle", () => apiFetch("/api/autopilot", { method: "POST" }), "Autopilot cycle started. Follow the live pipeline.")}
+        onAutoPublish={value => void changeSettings({ auto_publish: value }, value ? "Automatic publishing enabled." : "Automatic publishing paused.")} />
 
       {setupIssue ? (
         <div className="mx-auto max-w-[1500px] px-4 pt-5 sm:px-6">

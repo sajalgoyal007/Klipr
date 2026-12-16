@@ -62,7 +62,7 @@ async function readLock(engineDir: string): Promise<ScoutLock | null> {
 export async function GET() {
   if (hasRemoteEngine()) {
     try {
-      const response = await fetch(engineApiUrl("/health"), { cache: "no-store" });
+      const response = await fetch(engineApiUrl("/health"), { cache: "no-store", signal: AbortSignal.timeout(10000) });
       const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
       if (!response.ok) {
         return NextResponse.json({
@@ -76,6 +76,8 @@ export async function GET() {
         engine: engineBaseUrl(),
         busy: payload.busy ?? false,
         autopilot: payload.autopilot ?? false,
+        job: payload.job ?? null,
+        next_run_at: payload.next_run_at ?? null,
       });
     } catch (error) {
       return NextResponse.json({
@@ -116,8 +118,9 @@ export async function POST(request: Request) {
       const response = await fetch(engineApiUrl("/scout"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ background: true }),
         cache: "no-store",
+        signal: AbortSignal.timeout(15000),
       });
       const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
       if (!response.ok) {

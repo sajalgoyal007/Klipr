@@ -188,6 +188,8 @@ def _ytdlp_flat(url: str, limit: int) -> list[dict[str, Any]]:
             info = ydl.extract_info(url, download=False) or {}
     except Exception as exc:  # yt-dlp raises a zoo of exception types
         log.warning("yt-dlp flat extraction failed for %r: %s", url, exc)
+        if "confirm" in str(exc).lower() and "bot" in str(exc).lower():
+            raise
         return []
 
     results: list[dict[str, Any]] = []
@@ -221,6 +223,8 @@ def fetch_ytdlp_info(video_id: str) -> dict[str, Any]:
         }
     except Exception as exc:  # yt-dlp raises a zoo of exception types
         log.warning("yt-dlp metadata failed for %s: %s", video_id, exc)
+        if "confirm" in str(exc).lower() and "bot" in str(exc).lower():
+            raise
         return {}
 
 
@@ -337,6 +341,8 @@ def fetch_transcript(video_id: str, workdir: Path, config: Config = CFG) -> str:
                 return transcript[:6000]
     except Exception as exc:
         log.warning("yt-dlp subtitles failed for %s: %s", video_id, exc)
+        if "confirm" in str(exc).lower() and "bot" in str(exc).lower():
+            raise
 
     # Optional fallback if the user happens to have youtube-transcript-api installed.
     try:

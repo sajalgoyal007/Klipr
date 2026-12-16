@@ -50,6 +50,7 @@ export interface PublicSettings {
   id: number;
   mode: Mode;
   daily_limit: number;
+  auto_publish: boolean;
   posting_slots: string[];
   youtube_connected: boolean;
   video_mode: VideoMode;
@@ -121,8 +122,9 @@ export interface Snapshot {
 
 export const DEFAULT_SETTINGS: PublicSettings = {
   id: 1,
-  mode: "ask_first",
-  daily_limit: 2,
+  mode: "autopilot",
+  daily_limit: 8,
+  auto_publish: true,
   posting_slots: ["10:00", "13:00", "16:30", "19:30", "22:00"],
   youtube_connected: false,
   video_mode: "cinematic",

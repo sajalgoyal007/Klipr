@@ -58,7 +58,7 @@ def describe_config(config: Config) -> None:
 
 def produce_up_to_limit(db: Database, config: Config) -> int:
     settings = db.get_settings()
-    limit = max(1, min(int(settings.get("daily_limit") or 2), config.max_daily_limit))
+    limit = db.daily_limit()
     generated = db.count_drafts_today()
     remaining = limit - generated
     log.info("Daily generation %s/%s · %s slot(s) left", generated, limit, max(0, remaining))
@@ -85,6 +85,9 @@ def produce_up_to_limit(db: Database, config: Config) -> int:
             draft = producer.run(idea["id"])
             if draft:
                 produced += 1
+                if draft.get("status") in {"scheduled", "approved", "waiting_ok"}:
+                    from uploader import publish_draft
+                    publish_draft(db, draft)
         except Exception:
             # Producer already marked the idea as skipped; move to the next one.
             log.exception("Producer failed for idea %s — continuing", idea["id"])

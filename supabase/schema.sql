@@ -92,9 +92,10 @@ create index if not exists drafts_created_at_idx
 -- -----------------------------------------------------------------------------
 create table if not exists public.settings (
   id               integer primary key default 1 check (id = 1),
-  mode             text not null default 'ask_first'
+  mode             text not null default 'autopilot'
                      check (mode in ('ask_first', 'autopilot')),
-  daily_limit      integer not null default 2 check (daily_limit between 1 and 5),
+  daily_limit      integer not null default 8 check (daily_limit between 1 and 8),
+  auto_publish     boolean not null default true,
   posting_slots    text[] not null default array['10:00','13:00','16:30','19:30','22:00']::text[],
   youtube_connected boolean not null default false,
   youtube_tokens   jsonb not null default '{}'::jsonb,

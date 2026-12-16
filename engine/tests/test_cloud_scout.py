@@ -64,7 +64,8 @@ class CloudScoutTests(unittest.TestCase):
         entry = _entry()
         started = time.monotonic()
         with patch.object(scout, "Brain", return_value=_brain()), \
-             patch.object(scout, "search_youtube", return_value=[entry]) as search, \
+             patch("cloud_scout.discover", return_value=[{"id":entry["video_id"],"title":entry["title"],"summary":entry["description"],"source_type":"youtube"}]) as search, \
+             patch.object(scout, "search_youtube", side_effect=AssertionError("no yt-dlp search")), \
              patch.object(scout, "fetch_ytdlp_info",
                           side_effect=AssertionError("yt-dlp enrichment must be skipped")) as info, \
              patch.object(scout, "fetch_transcript",
@@ -86,34 +87,28 @@ class CloudScoutTests(unittest.TestCase):
         self.assertEqual([row["title"] for row in queued], [entry["title"]])
         self.assertEqual(queued[0]["source_type"], "youtube")
 
-    def test_slow_search_is_bounded_in_fast_mode(self):
+    def test_cloud_source_wait_is_bounded(self):
+        import cloud_scout
         db = _db()
         gate = threading.Event()
 
-        def slow_search(query, limit=2, sort="date"):
+        def slow_search(*args):
             gate.wait(10)
             return []
 
         started = time.monotonic()
-        with patch.object(scout, "YOUTUBE_FAST_TIMEOUT_SECONDS", 0.05), \
-             patch.object(scout, "Brain", return_value=_brain()), \
-             patch.object(scout, "search_youtube", side_effect=slow_search) as search, \
-             patch.object(scout, "fetch_ytdlp_info",
-                          side_effect=AssertionError("no enrichment after timeout")) as info, \
-             patch.object(scout, "fetch_google_news", return_value=[]), \
-             patch.object(scout, "fetch_reddit_hot", return_value=[]), \
-             patch.object(scout.time, "sleep", return_value=None):
-            scout.scout_once(db=db, config=_config(low_memory_mode=True), dry_run=True)
-        elapsed = time.monotonic() - started
-        gate.set()
-
-        self.assertLess(elapsed, 1.0)
-        search.assert_called_once()
-        info.assert_not_called()
+        try:
+            with patch.object(cloud_scout, "youtube_snippets", side_effect=slow_search), \
+                 patch.object(cloud_scout, "rss_snippets", return_value=[]):
+                cloud_scout.discover("mystery", "nosleep")
+            self.assertLess(time.monotonic() - started, 5.0)
+        finally:
+            gate.set()
 
     def test_raised_bot_check_stops_remaining_youtube_calls(self):
         db = _db()
         with patch.object(scout, "Brain", return_value=_brain()), \
+             patch("cloud_scout.discover", return_value=[]) as cloud, \
              patch.object(scout, "search_youtube",
                           side_effect=RuntimeError("ERROR: Sign in to confirm you're not a bot")) as search, \
              patch.object(scout, "fetch_ytdlp_info",
@@ -128,8 +123,9 @@ class CloudScoutTests(unittest.TestCase):
         self.assertEqual(search.call_count, 1)
         info.assert_not_called()
         trending.assert_not_called()
-        news.assert_called_once()
-        reddit.assert_called_once()
+        cloud.assert_called_once()
+        news.assert_not_called()
+        reddit.assert_not_called()
 
     def test_swallowed_media_bot_check_stops_remaining_youtube_calls(self):
         db = _db()
@@ -144,6 +140,7 @@ class CloudScoutTests(unittest.TestCase):
             return []
 
         with patch.object(scout, "Brain", return_value=_brain()), \
+             patch("cloud_scout.discover", return_value=[]) as cloud, \
              patch.object(scout, "search_youtube", side_effect=fake_search) as search, \
              patch.object(scout, "fetch_youtube_trending",
                           side_effect=AssertionError("no trending after bot check")) as trending, \
@@ -155,8 +152,25 @@ class CloudScoutTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(search.call_count, 1)
         trending.assert_not_called()
-        news.assert_called_once()
-        reddit.assert_called_once()
+        cloud.assert_called_once()
+        news.assert_not_called()
+        reddit.assert_not_called()
+
+    def test_calibration_and_low_quality_floor(self):
+        for source in ("youtube", "news", "reddit"):
+            score = scout.cloud_story_score("रहस्य: रात में गायब हुआ आदमी?", "पुलिस को मिले अजीब सबूत", source)
+            self.assertGreaterEqual(score, 65)
+            self.assertLessEqual(score, 95)
+        self.assertLess(scout.cloud_story_score("Top 10 facts and tips", "", "youtube"), 60)
+        self.assertLess(scout.cloud_story_score("Hi", "", "reddit"), 60)
+
+    def test_youtube_http_snippet_parser(self):
+        import cloud_scout
+        import json
+        data = {"contents": [{"videoRenderer": {"videoId": "vid12345678", "title": {"runs": [{"text": "एक रहस्यमयी कहानी"}]}}}]}
+        with patch.object(cloud_scout, "_get", return_value="var ytInitialData = " + json.dumps(data) + ";"):
+            rows = cloud_scout.youtube_snippets("रहस्य")
+        self.assertEqual(rows[0]["title"], "एक रहस्यमयी कहानी")
 
 
 if __name__ == "__main__":

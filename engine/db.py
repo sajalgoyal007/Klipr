@@ -20,15 +20,16 @@ log = logging.getLogger("klipr.db")
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "id": 1,
-    "mode": "ask_first",
-    "daily_limit": 2,
-    "posting_slots": ["10:00", "13:00", "16:30", "19:30", "22:00"],
+    "mode": "autopilot",
+    "daily_limit": 8,
+    "auto_publish": True,
+    "posting_slots": ["00:00", "03:00", "06:00", "09:00", "12:00", "15:00", "18:00", "21:00"],
     "youtube_connected": False,
     "youtube_tokens": {},
     "video_mode": "cinematic",
 }
 
-DRAFT_BUCKET = "drafts"
+DRAFT_BUCKET = "klipr-renders"
 
 
 class Database:
@@ -50,7 +51,7 @@ class Database:
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
         allowed = {
             "mode", "daily_limit", "posting_slots", "youtube_connected",
-            "youtube_tokens", "video_mode",
+            "youtube_tokens", "video_mode", "auto_publish",
         }
         clean = {k: v for k, v in patch.items() if k in allowed}
         if clean:
@@ -250,7 +251,32 @@ class Database:
 
     def count_drafts_today(self) -> int:
         start = utc_now().replace(hour=0, minute=0, second=0, microsecond=0)
-        return self.count_drafts_since(start.isoformat())
+        response = self.client.table("drafts").select("id", count="exact").gte(
+            "created_at", start.isoformat()).neq("status", "rejected").execute()
+        return int(response.count or 0)
+
+    def daily_limit(self) -> int:
+        return max(1, min(8, self.cfg.daily_video_limit, int(self.get_settings().get("daily_limit") or 8)))
+
+    def claim_idea(self, idea_id: int, job_id: str) -> bool:
+        return self.client.rpc("claim_studio_idea", {
+            "p_idea_id": idea_id, "p_job_id": job_id, "p_limit": self.daily_limit(),
+        }).execute().data is True
+
+    def recover_job(self, job_id: str) -> None:
+        self.client.table("viral_ideas").update({
+            "status": "queued", "processing_job_id": None, "processing_started_at": None,
+        }).eq("status", "processing").eq("processing_job_id", job_id).execute()
+
+    def recover_stale_claims(self) -> None:
+        cutoff = (utc_now() - timedelta(minutes=13)).isoformat()
+        rows = self.client.table("viral_ideas").select("id,processing_job_id").eq("status", "processing").or_(
+            f"processing_started_at.lt.{cutoff},and(processing_started_at.is.null,created_at.lt.{cutoff})"
+        ).execute().data or []
+        for row in rows:
+            drafts = self.client.table("drafts").select("id").eq("idea_id", row["id"]).limit(1).execute().data
+            self.client.table("viral_ideas").update({"status": "completed" if drafts else "queued",
+                "processing_job_id": None, "processing_started_at": None}).eq("id", row["id"]).eq("status", "processing").execute()
 
     def get_drafts(self, limit: int = 100) -> list[dict[str, Any]]:
         return (
@@ -293,6 +319,19 @@ class Database:
     # ------------------------------------------------------------------- storage
     def upload_video(self, local_path: Path, object_path: str) -> str:
         """Upload an MP4 and return a URL usable by the dashboard."""
+        buckets = self.client.storage.list_buckets()
+        bucket = next((b for b in buckets if (b.get("id") if isinstance(b, dict) else b.id) == DRAFT_BUCKET), None)
+        if bucket is None:
+            try:
+                self.client.storage.create_bucket(DRAFT_BUCKET, options={
+                    "public": True, "allowed_mime_types": ["video/mp4"], "file_size_limit": 104857600,
+                })
+            except Exception:
+                # A concurrent worker may have created it. Verify rather than
+                # treating an unrelated permission/storage error as success.
+                self.client.storage.get_bucket(DRAFT_BUCKET)
+        elif not (bucket.get("public") if isinstance(bucket, dict) else bucket.public):
+            self.client.storage.update_bucket(DRAFT_BUCKET, options={"public": True})
         with local_path.open("rb") as handle:
             payload = handle.read()
 

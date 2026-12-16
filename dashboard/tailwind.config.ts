@@ -14,16 +14,16 @@ const config: Config = {
           700: "#1b1f27",
         },
         acid: {
-          DEFAULT: "#c8ff3f",
-          soft: "#d9ff7a",
-          dim: "#93c212",
+          DEFAULT: "#ff8b54",
+          soft: "#ffad85",
+          dim: "#c4693e",
         },
         ember: "#ffb02e",
         sky: "#62b6ff",
       },
       fontFamily: {
         sans: [
-          "Inter",
+          "Space Grotesk",
           "ui-sans-serif",
           "-apple-system",
           "BlinkMacSystemFont",
@@ -33,7 +33,7 @@ const config: Config = {
           "Arial",
           "sans-serif",
         ],
-        mono: ["ui-monospace", "SFMono-Regular", "Menlo", "Consolas", "monospace"],
+        mono: ["IBM Plex Mono", "ui-monospace", "Consolas", "monospace"],
       },
       boxShadow: {
         glow: "0 0 0 1px rgba(200,255,63,0.18), 0 16px 50px -20px rgba(200,255,63,0.35)",
