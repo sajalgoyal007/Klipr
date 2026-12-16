@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import array
 import base64
+import gc
 import hashlib
 import io
 import json
@@ -30,6 +31,8 @@ import random
 import re
 import shutil
 import subprocess
+import tempfile
+import uuid
 import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -958,13 +961,22 @@ _BROWSER_ARGS = [
     "--font-render-hinting=none",
 ]
 
-# Render's 512MB tier needs a single renderer and no Chromium sandbox.
+# Render's 512MB tier needs a single renderer, no sandbox and a hard JS heap cap.
 _LOW_MEMORY_BROWSER_EXTRA_ARGS = [
     "--no-sandbox",
     "--disable-dev-shm-usage",
     "--disable-gpu",
+    "--no-zygote",
     "--renderer-process-limit=1",
+    "--js-flags=--max-old-space-size=128",
 ]
+
+# Low-memory cloud captures go to disk in small JPEGs and encode after Chromium
+# is gone. These stay deliberately below the desktop defaults.
+_LOW_MEMORY_FPS = 18
+_LOW_MEMORY_JPEG_QUALITY = 82
+_GC_FRAME_INTERVAL = 24
+_FRAME_DIR_PREFIX = "klipr_frames_"
 
 
 def _browser_args(config: Config) -> list[str]:
@@ -1159,6 +1171,221 @@ def _capture_frames(
     return [shot for shot in ordered if shot is not None]
 
 
+def _capture_frames_to_disk(
+    html: str,
+    payload: dict[str, Any],
+    frames: int,
+    fps: int,
+    quality: int,
+    stage_scale: float,
+    viewport: tuple[int, int],
+    browser_args: list[str] | None,
+    frame_dir: Path,
+) -> int:
+    """Phase A: capture JPEGs to disk, then release every browser resource.
+
+    This never keeps a frame list in Python. Each JPEG is written immediately,
+    and the page, context, browser and Playwright driver are all closed before
+    the function returns so FFmpeg can start with an empty Python heap.
+    """
+    frame_dir = Path(frame_dir)
+    frame_dir.mkdir(parents=True, exist_ok=True)
+    sync_playwright = _require_playwright()
+    playwright: Any | None = None
+    browser: Any | None = None
+    context: Any | None = None
+    page: Any | None = None
+    written = 0
+
+    def save(index: int, shot: bytes) -> None:
+        nonlocal written
+        (frame_dir / f"frame_{index:06d}.jpg").write_bytes(shot)
+        written += 1
+
+    try:
+        playwright = sync_playwright.start()
+        browser = playwright.chromium.launch(
+            headless=True, args=list(browser_args or _BROWSER_ARGS)
+        )
+        context = browser.new_context(
+            viewport={"width": viewport[0], "height": viewport[1]},
+            device_scale_factor=1,
+        )
+        page = context.new_page()
+        page.set_default_timeout(120000)
+        page.set_content(html, wait_until="load")
+        if stage_scale != 1.0:
+            page.add_style_tag(
+                content=(
+                    "#stage { transform: scale("
+                    f"{stage_scale:.6f}); transform-origin: top left; }}"
+                )
+            )
+        page.evaluate("data => window.__kliprInit(data)", payload)
+        if page.evaluate("typeof window.__kliprFrame === 'function'"):
+            for start in range(0, frames, 12):
+                batch = list(range(start, min(frames, start + 12)))
+                images = page.evaluate(
+                    "d => d.indices.map(i => window.__kliprFrame(i/d.fps,d.quality))",
+                    {"indices": batch, "fps": fps, "quality": quality / 100},
+                )
+                for index, image in zip(batch, images):
+                    save(index, base64.b64decode(image))
+                gc.collect()
+        else:
+            page.wait_for_timeout(120)
+            # Decode AI plates up front so no captured frame shows a blank stage.
+            page.evaluate(
+                """async (data) => {
+                  const uris = Object.values(data.ai_backdrops || {}).filter(Boolean);
+                  await Promise.all(uris.map((uri) => new Promise((done) => {
+                    const img = new Image();
+                    const settle = () => (img.decode ? img.decode().then(done, done) : done());
+                    img.onload = settle;
+                    img.onerror = done;
+                    img.src = uri;
+                  })));
+                }""",
+                payload,
+            )
+            scene_starts = {
+                max(0, round(float(scene.get("start") or 0.0) * fps)) + offset
+                for scene in payload.get("scenes", [])
+                for offset in (-1, 0, 1)
+            }
+            for index in range(frames):
+                page.evaluate("t => window.seek(t)", index / fps)
+                if index in scene_starts or index == 0:
+                    try:
+                        page.wait_for_function(
+                            """() => {
+                              const img = document.querySelector('#bgPlate img');
+                              return !img || (img.complete && img.naturalWidth > 0);
+                            }""",
+                            timeout=5000,
+                        )
+                    except Exception as exc:  # a bad plate must not abort the clip
+                        log.warning(
+                            "Backdrop decode wait failed at frame %s (%s) — capturing anyway",
+                            index,
+                            exc,
+                        )
+                save(index, page.screenshot(type="jpeg", quality=quality))
+                if index % _GC_FRAME_INTERVAL == 0:
+                    gc.collect()
+        if written != frames:
+            raise RuntimeError(
+                f"Low-memory capture wrote {written} frames, expected {frames}"
+            )
+        log.info("Phase A complete: %s JPEG frames on disk in %s", written, frame_dir)
+        return written
+    finally:
+        # Explicit teardown order matters: closing the context alone leaves the
+        # renderer process alive on Render's 512MB plan.
+        for closer, label in (
+            (page, "page"),
+            (context, "context"),
+            (browser, "browser"),
+        ):
+            if closer is None:
+                continue
+            try:
+                closer.close()
+            except Exception as exc:  # pragma: no cover - shutdown guard
+                log.warning("Could not close %s after capture (%s)", label, exc)
+        if playwright is not None:
+            try:
+                playwright.stop()
+            except Exception as exc:  # pragma: no cover - shutdown guard
+                log.warning("Could not stop Playwright after capture (%s)", exc)
+        gc.collect()
+        log.info("Phase A browser resources released before FFmpeg")
+
+
+def _frame_dir() -> Path:
+    """Dedicated disk staging area; ``tempfile`` resolves to /tmp on Render."""
+    path = Path(tempfile.gettempdir()) / f"{_FRAME_DIR_PREFIX}{uuid.uuid4().hex}"
+    path.mkdir(parents=True, exist_ok=False)
+    return path
+
+
+def _ffmpeg_encode_command(
+    config: Config,
+    fps: int,
+    audio_input: str,
+    bed_input: str | None,
+    filter_parts: list[str],
+    total: float,
+    destination_name: str,
+    frame_dir: Path | None,
+    low_memory: bool,
+) -> list[str]:
+    """Build the encode command; low memory reads disk frames, not stdin."""
+    command = [
+        config.ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
+    ]
+    if frame_dir is None:
+        command += [
+            "-f", "image2pipe", "-framerate", str(fps), "-vcodec", "mjpeg", "-i", "-",
+        ]
+    else:
+        command += [
+            "-f", "image2", "-framerate", str(fps), "-start_number", "0",
+            "-vcodec", "mjpeg", "-i", str(frame_dir / "frame_%06d.jpg"),
+        ]
+    command += ["-i", audio_input]
+    if bed_input:
+        command += ["-i", bed_input]
+    command += [
+        "-filter_complex", ";".join(filter_parts),
+        "-map", "[v]", "-map", "[a]",
+    ]
+    if low_memory:
+        # One thread avoids libx264's multi-core lookahead buffers, which were
+        # the second half of the 512MB spike after Chromium.
+        command += [
+            "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast",
+            "-crf", "24",
+            "-x264-params", "rc-lookahead=8:sync-lookahead=0:bframes=0",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "128k", "-ar", "48000",
+            "-movflags", "+faststart", "-t", f"{total:.3f}",
+            destination_name,
+        ]
+    else:
+        command += [
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+            "-maxrate", "4200k", "-bufsize", "8400k",
+            "-pix_fmt", "yuv420p", "-profile:v", "high", "-level", "4.2",
+            "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
+            "-movflags", "+faststart", "-t", f"{total:.3f}",
+            destination_name,
+        ]
+    return command
+
+
+def _wait_for_ffmpeg(
+    command: list[str], workdir: Path, error_log: Path
+) -> subprocess.Popen[bytes]:
+    """Start an FFmpeg process with no stdin pipe (disk-frame mode)."""
+    with error_log.open("wb") as error_handle:
+        process = subprocess.Popen(
+            command,
+            cwd=str(workdir),
+            stdout=subprocess.DEVNULL,
+            stderr=error_handle,
+        )
+        try:
+            return_code = process.wait()
+        except BaseException:  # pragma: no cover - shutdown guard
+            process.kill()
+            raise
+    if return_code != 0:
+        tail = error_log.read_text(encoding="utf-8", errors="ignore")[-1800:]
+        raise RuntimeError(f"FFmpeg mux failed ({return_code}): {tail}")
+    return process
+
+
 # ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
@@ -1201,8 +1428,16 @@ def render_web_story(
     # upscale cleanly, and the ASS captions are burned *after* the scale so
     # they stay crisp at the final 1080x1920 resolution.
     low_memory = bool(getattr(config, "low_memory_mode", False))
-    fps = 20 if low_memory else max(20, min(24, int(getattr(config, "web_fps", 24) or 24)))
-    quality = max(60, min(95, int(getattr(config, "web_jpeg_quality", 92) or 92)))
+    fps = (
+        _LOW_MEMORY_FPS
+        if low_memory
+        else max(20, min(24, int(getattr(config, "web_fps", 24) or 24)))
+    )
+    quality = (
+        _LOW_MEMORY_JPEG_QUALITY
+        if low_memory
+        else max(60, min(95, int(getattr(config, "web_jpeg_quality", 92) or 92)))
+    )
     capture_w = 540 if low_memory and out_w >= 540 else (720 if out_w >= 720 else out_w)
     capture_h = max(1, int(round(capture_w * out_h / max(1, out_w))))
     stage_scale = capture_w / max(1, out_w)
@@ -1345,23 +1580,11 @@ def render_web_story(
     else:
         filter_parts.append("[a0]anull[a]")
 
-    command = [
-        config.ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
-        "-f", "image2pipe", "-framerate", str(fps), "-vcodec", "mjpeg", "-i", "-",
-        "-i", audio_input,
-    ]
-    if bed_input:
-        command += ["-i", bed_input]
-    command += [
-        "-filter_complex", ";".join(filter_parts),
-        "-map", "[v]", "-map", "[a]",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-        "-maxrate", "4200k", "-bufsize", "8400k",
-        "-pix_fmt", "yuv420p", "-profile:v", "high", "-level", "4.2",
-        "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
-        "-movflags", "+faststart", "-t", f"{total:.3f}",
-        destination.name,
-    ]
+    frame_dir: Path | None = None
+    command = _ffmpeg_encode_command(
+        config, fps, audio_input, bed_input, filter_parts, total,
+        destination.name, frame_dir, low_memory,
+    )
 
     worker_cap = max(1, int(os.cpu_count() or 4))
     workers = max(
@@ -1379,44 +1602,68 @@ def render_web_story(
     error_log = workdir / "web_render_ffmpeg.log"
     process: subprocess.Popen[bytes] | None = None
     try:
-        with error_log.open("wb") as error_handle:
-            process = subprocess.Popen(
-                command,
-                cwd=str(workdir),
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=error_handle,
+        if low_memory:
+            # Phase A and Phase B are strictly sequential: Chromium is fully
+            # stopped (and GC has run) before any FFmpeg process is created.
+            frame_dir = _frame_dir()
+            command = _ffmpeg_encode_command(
+                config, fps, audio_input, bed_input, filter_parts, total,
+                destination.name, frame_dir, True,
             )
-            def write_frame(index: int, shot: bytes) -> None:
-                assert process.stdin is not None
-                process.stdin.write(shot)
+            log.info(
+                "Phase A: capturing %s frames to disk at %sx%s JPEG (quality %s)",
+                frames, capture_w, capture_h, quality,
+            )
+            written = _capture_frames_to_disk(
+                html, payload, frames, fps, quality, stage_scale,
+                (capture_w, capture_h), _browser_args(config), frame_dir,
+            )
+            if written != frames:
+                raise RuntimeError(
+                    f"Low-memory capture wrote {written} frames, expected {frames}"
+                )
+            gc.collect()
+            log.info("Phase B: encoding from disk with one FFmpeg thread")
+            process = _wait_for_ffmpeg(command, workdir, error_log)
+        else:
+            with error_log.open("wb") as error_handle:
+                process = subprocess.Popen(
+                    command,
+                    cwd=str(workdir),
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=error_handle,
+                )
 
-            captured = _capture_frames(
-                html,
-                payload,
-                frames,
-                fps,
-                quality,
-                stage_scale,
-                (capture_w, capture_h),
-                workers,
-                _browser_args(config),
-                on_frame=write_frame if low_memory else None,
-            )
-            assert process.stdin is not None
-            for shot in captured:
-                process.stdin.write(shot)
-            process.stdin.close()
-            return_code = process.wait()
-            if return_code != 0:
-                tail = error_log.read_text(encoding="utf-8", errors="ignore")[-1800:]
-                raise RuntimeError(f"FFmpeg mux failed ({return_code}): {tail}")
+                captured = _capture_frames(
+                    html,
+                    payload,
+                    frames,
+                    fps,
+                    quality,
+                    stage_scale,
+                    (capture_w, capture_h),
+                    workers,
+                    _browser_args(config),
+                    on_frame=None,
+                )
+                assert process.stdin is not None
+                for shot in captured:
+                    process.stdin.write(shot)
+                process.stdin.close()
+                return_code = process.wait()
+                if return_code != 0:
+                    tail = error_log.read_text(encoding="utf-8", errors="ignore")[-1800:]
+                    raise RuntimeError(f"FFmpeg mux failed ({return_code}): {tail}")
     finally:
         if process is not None and process.poll() is None:
             try:
                 process.kill()
             except Exception:  # pragma: no cover - shutdown guard
                 pass
+        if frame_dir is not None:
+            shutil.rmtree(frame_dir, ignore_errors=True)
+            log.info("Removed temporary frame folder %s", frame_dir)
 
     if not destination.exists() or destination.stat().st_size < 10_000:
         tail = error_log.read_text(encoding="utf-8", errors="ignore")[-1800:]

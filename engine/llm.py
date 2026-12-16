@@ -2824,6 +2824,52 @@ def _format_topics(context: dict[str, Any] | None) -> str:
     return "\n".join(f"- {truncate(str(topic), 120)}" for topic in topics[:8])
 
 
+_LOW_MEMORY_SCENE_MIN = 7
+_LOW_MEMORY_SCENE_MAX = 8
+_LOW_MEMORY_ANIMATED_WORDS = (85, 100)
+_LOW_MEMORY_MOTION_WORDS = (80, 95)
+
+
+def _low_memory_pacing_note(
+    config: Config,
+    min_words: int,
+    max_words: int,
+    *,
+    motion: bool = False,
+    qa: bool = False,
+) -> str:
+    """Pacing override for the 512MB cloud renderer (18 fps capture)."""
+    if not getattr(config, "low_memory_mode", False):
+        return ""
+    if motion:
+        card_note = (
+            " Keep the six widget types in order, spread across seven or eight "
+            "cards by adding one recap card before the final tip (and one optional "
+            "payoff card if needed); never exceed eight scenes."
+        )
+    else:
+        card_note = ""
+    if qa:
+        directive = (
+            f"Treat a {_LOW_MEMORY_SCENE_MIN}–{_LOW_MEMORY_SCENE_MAX} scene script "
+            "with this word count as CORRECT pacing; do not penalise it for being "
+            "shorter than the standard scene count."
+        )
+    else:
+        directive = (
+            f"Write exactly {_LOW_MEMORY_SCENE_MIN} or {_LOW_MEMORY_SCENE_MAX} "
+            "scenes, about 11–14 spoken words each. Do not write 10–12 scenes "
+            "and do not drag the ending."
+        )
+    return (
+        "\n\nCLOUD LOW-MEMORY PACING (overrides earlier scene counts and durations): "
+        f"Target 35–42 seconds and {min_words}–{max_words} spoken Hindi words. "
+        "The renderer captures at 18 fps, so this is roughly 650–750 frames. "
+        f"{directive}{card_note} Keep every caption identical to its spoken text, "
+        "all spoken and displayed numbers consistent, and all dialogue in Devanagari Hindi."
+    )
+
+
 def _generate_animated_package(
     idea: dict[str, Any],
     niche: str | None,
@@ -2836,6 +2882,14 @@ def _generate_animated_package(
         log.info("No LLM configured — using the 2D moral fallback writer")
         return animated_fallback_package(idea)
 
+    low_memory = bool(getattr(config, "low_memory_mode", False))
+    pacing_note = _low_memory_pacing_note(
+        config, *_LOW_MEMORY_ANIMATED_WORDS
+    )
+    word_low, word_high = (85, 100) if low_memory else (80, 110)
+    scene_low, scene_high = (
+        (_LOW_MEMORY_SCENE_MIN, _LOW_MEMORY_SCENE_MAX) if low_memory else (10, 12)
+    )
     prompt = ANIMATED_USER_PROMPT.format(
         title=idea.get("title", ""),
         niche=niche or "general",
@@ -2844,7 +2898,7 @@ def _generate_animated_package(
         transcript=truncate(idea.get("transcript") or "(no transcript available)", 2600),
         winning_hooks=_format_hooks(brain_context),
         avoid_topics=_format_topics(brain_context),
-    )
+    ) + pacing_note
     if feedback:
         prompt += (
             "\n\nREWRITE REQUIRED — the QA reviewer rejected the previous draft "
@@ -2855,7 +2909,7 @@ def _generate_animated_package(
     try:
         raw = _chat(
             [
-                {"role": "system", "content": ANIMATED_SYSTEM_PROMPT},
+                {"role": "system", "content": ANIMATED_SYSTEM_PROMPT + pacing_note},
                 {"role": "user", "content": prompt},
             ],
             config,
@@ -2864,10 +2918,10 @@ def _generate_animated_package(
             _extract_json(raw),
             idea,
             fillers=ANIMATED_FILLERS,
-            low=80,
-            high=110,
-            min_scenes=10,
-            max_scenes=12,
+            low=word_low,
+            high=word_high,
+            min_scenes=scene_low,
+            max_scenes=scene_high,
         )
         if package.get("fallback"):
             # _normalize fell back to the cinematic mystery writer; use the
@@ -2960,6 +3014,14 @@ def _generate_motion_package(
         log.info("No LLM configured — using the motion-graphics fallback writer")
         return motion_fallback_package(idea)
 
+    low_memory = bool(getattr(config, "low_memory_mode", False))
+    pacing_note = _low_memory_pacing_note(
+        config, *_LOW_MEMORY_MOTION_WORDS, motion=True
+    )
+    word_low, word_high = (80, 95) if low_memory else (70, 90)
+    scene_low, scene_high = (
+        (_LOW_MEMORY_SCENE_MIN, _LOW_MEMORY_SCENE_MAX) if low_memory else (6, 6)
+    )
     prompt = MOTION_USER_PROMPT.format(
         title=idea.get("title", ""),
         niche=niche or "general",
@@ -2968,7 +3030,7 @@ def _generate_motion_package(
         transcript=truncate(idea.get("transcript") or "(no transcript available)", 2600),
         winning_hooks=_format_hooks(brain_context),
         avoid_topics=_format_topics(brain_context),
-    )
+    ) + pacing_note
     if feedback:
         prompt += (
             "\n\nREWRITE REQUIRED — the QA reviewer rejected the previous draft "
@@ -2979,13 +3041,15 @@ def _generate_motion_package(
     try:
         raw = _chat(
             [
-                {"role": "system", "content": MOTION_SYSTEM_PROMPT},
+                {"role": "system", "content": MOTION_SYSTEM_PROMPT + pacing_note},
                 {"role": "user", "content": prompt},
             ],
             config,
         )
         package = _normalize(
-            _extract_json(raw), idea, fillers=MOTION_FILLERS, low=70, high=90
+            _extract_json(raw), idea, fillers=MOTION_FILLERS,
+            low=word_low, high=word_high,
+            min_scenes=scene_low, max_scenes=scene_high,
         )
         if package.get("fallback"):
             package = motion_fallback_package(idea)
@@ -3093,10 +3157,12 @@ def heuristic_quality(
     hook: str,
     script: str,
     video_mode: str = "cinematic",
+    config: Config = CFG,
 ) -> dict[str, Any]:
     """Deterministic QA score used when no LLM is available or it fails."""
     animated = video_mode == "animated_2d"
     motion = video_mode == "motion_graphics"
+    low_memory = bool(getattr(config, "low_memory_mode", False))
     hook = " ".join((hook or "").split())
     script = " ".join((script or "").split())
     hook_words = hook.split()
@@ -3169,12 +3235,15 @@ def heuristic_quality(
         hook_strength += 10
 
     if motion:
-        # Motion explainers target 70–90 words (about 32–38 seconds).
-        if 70 <= len(words) <= 90:
+        # Motion explainers: 70–90 words normally, 80–95 on the cloud renderer.
+        word_low, word_high = (80, 95) if low_memory else (70, 90)
+        if word_low <= len(words) <= word_high:
             score += 16
-        elif 60 <= len(words) <= 100:
+        elif word_low - 10 <= len(words) <= word_high + 10:
             score += 8
-            reasons.append("script length is slightly outside the 70–90 target")
+            reasons.append(
+                f"script length is slightly outside the {word_low}–{word_high} target"
+            )
         else:
             score -= 12
             reasons.append("script length is off-target")
@@ -3193,12 +3262,15 @@ def heuristic_quality(
         if re.search(r"\d|%|K\b|M\b", script):
             score += 5
     elif animated:
-        # Fuller pacing: 95–115 words is the 2D target (about 40–46 seconds).
-        if 95 <= len(words) <= 115:
+        # 2D target: 95–115 words normally, 85–100 on the cloud renderer.
+        word_low, word_high = (85, 100) if low_memory else (95, 115)
+        if word_low <= len(words) <= word_high:
             score += 16
-        elif 85 <= len(words) <= 125:
+        elif word_low - 10 <= len(words) <= word_high + 10:
             score += 8
-            reasons.append("script length is slightly outside the 95–115 target")
+            reasons.append(
+                f"script length is slightly outside the {word_low}–{word_high} target"
+            )
         else:
             score -= 12
             reasons.append("script length is off-target")
@@ -3243,10 +3315,16 @@ def heuristic_quality(
         reasons.append("script is not in Hindi")
     if not reasons:
         if motion:
-            reasons.append("clear number-led hook and tight 32–38 s explainer pacing")
+            reasons.append(
+                "clear number-led hook and tight 35–42 s explainer pacing"
+                if low_memory
+                else "clear number-led hook and tight 32–38 s explainer pacing"
+            )
         else:
             reasons.append(
-                "warm Hindi hook, clear moral and full 40–46 s pacing"
+                "warm Hindi hook, clear moral and tight 35–42 s pacing"
+                if low_memory
+                else "warm Hindi hook, clear moral and full 40–46 s pacing"
                 if animated
                 else "clear Hindi hook and tight pacing"
             )
@@ -3275,7 +3353,7 @@ def score_quality(
         (s.strip() for s in re.split(r"(?<=[.!?।])\s+", script or "") if s.strip()), ""
     )
     if not llm_available(config):
-        result = heuristic_quality(hook, script, video_mode=video_mode)
+        result = heuristic_quality(hook, script, video_mode=video_mode, config=config)
         log.info("QA heuristic score %s/100 (%s)", result["score"], result["reason"])
         return result
 
@@ -3291,6 +3369,13 @@ def score_quality(
         hook=truncate(hook, 240),
         script=truncate(script, 2600),
     )
+    if getattr(config, "low_memory_mode", False) and (animated or motion):
+        word_low, word_high = (
+            _LOW_MEMORY_ANIMATED_WORDS if animated else _LOW_MEMORY_MOTION_WORDS
+        )
+        prompt += _low_memory_pacing_note(
+            config, word_low, word_high, motion=motion, qa=True
+        )
     try:
         raw = _chat(
             [
@@ -3315,6 +3400,6 @@ def score_quality(
         return result
     except Exception as exc:
         log.warning("LLM QA failed (%s) — using heuristic QA", exc)
-        result = heuristic_quality(hook, script, video_mode=video_mode)
+        result = heuristic_quality(hook, script, video_mode=video_mode, config=config)
         result["reason"] = f"{result['reason']} (LLM QA unavailable)"
         return result
