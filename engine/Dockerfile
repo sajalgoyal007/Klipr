@@ -8,9 +8,11 @@ ENV PYTHONUNBUFFERED=1 \
     FFPROBE_BIN=ffprobe \
     CAPTION_FONT="Noto Sans Devanagari"
 
-# Render's 512MB tier: build with --build-arg LOW_MEMORY_MODE=true (or set the
-# env at runtime) to serialize Chromium capture and skip the Whisper model.
-ARG LOW_MEMORY_MODE=false
+# Cloud tiers are CPU/memory constrained: low-memory mode is the safe default
+# so Chromium capture is serialized, Whisper is skipped, and frames are captured
+# at 540x960 @ 20fps before FFmpeg upscales to 1080x1920. Override with
+# --build-arg LOW_MEMORY_MODE=false for a high-memory local build.
+ARG LOW_MEMORY_MODE=true
 ENV LOW_MEMORY_MODE=${LOW_MEMORY_MODE}
 
 # ffmpeg for rendering; Noto fonts keep Devanagari captions crisp on Linux.

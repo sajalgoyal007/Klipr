@@ -684,9 +684,34 @@ def normalize_base_url(base_url: str) -> str:
     return value.rstrip("/")
 
 
-# Prefer fast, currently available cloud models (ordered in config).
+# Prefer fast, currently available cloud models. Dead IDs are mapped at runtime
+# too, because Render can still carry an older GROQ_MODEL/GEMINI_MODEL env value.
 _RATE_LIMITED_MODEL_TOKENS: tuple[str, ...] = ()
+_RECOMMENDED_LLM_MODEL = "openai/gpt-oss-120b"
 _RECOMMENDED_GROQ_MODEL = "openai/gpt-oss-120b"
+_PREFERRED_GROQ_MODELS = ("qwen/qwen3.8-27b", "openai/gpt-oss-120b")
+_PREFERRED_GEMINI_MODELS = ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest")
+_DEAD_MODEL_REPLACEMENTS = {
+    "llama-3.3-70b-versatile": _RECOMMENDED_LLM_MODEL,
+    "llama-3.1-8b-instant": _RECOMMENDED_LLM_MODEL,
+    "gemini-3.5-flash-lite": "gemini-2.5-flash",
+}
+
+
+def _working_model(model: str) -> str:
+    """Return a live model ID, replacing retired IDs from stale env vars."""
+    cleaned = _clean_value(model)
+    return _DEAD_MODEL_REPLACEMENTS.get(cleaned.lower(), cleaned)
+
+
+def _ordered_models(preferred: tuple[str, ...], configured: list[str]) -> list[str]:
+    """Put fast working models first, then keep any extra configured models."""
+    ordered = list(preferred)
+    for model in configured:
+        working = _working_model(model)
+        if working and working not in ordered:
+            ordered.append(working)
+    return ordered
 
 
 def _endpoint_priority(model: str) -> int:
@@ -712,7 +737,7 @@ def llm_endpoints(config: Config = CFG) -> list[LLMEndpoint]:
                 label="primary",
                 base_url=config.llm_base_url,
                 api_key=config.llm_api_key,
-                model=config.llm_model,
+                model=_working_model(config.llm_model),
             )
         )
 
@@ -727,19 +752,17 @@ def llm_endpoints(config: Config = CFG) -> list[LLMEndpoint]:
         else ""
     )
 
-    groq_models = [config.groq_model, *config.groq_models]
+    groq_models = _ordered_models(
+        _PREFERRED_GROQ_MODELS, [config.groq_model, *config.groq_models]
+    )
     if groq_key:
-        # Make sure the recommended model is actually in the chain even when
-        # `.env` pins GROQ_MODEL to the rate-limited qwen model.
-        if not any(
-            _RECOMMENDED_GROQ_MODEL.lower() in (model or "").lower()
-            for model in groq_models
-        ):
-            groq_models = [_RECOMMENDED_GROQ_MODEL, *groq_models]
         for model in groq_models:
             candidates.append(LLMEndpoint("groq", GROQ_BASE, groq_key, model))
     if gemini_key:
-        for model in (config.gemini_model, *config.gemini_models):
+        gemini_models = _ordered_models(
+            _PREFERRED_GEMINI_MODELS, [config.gemini_model, *config.gemini_models]
+        )
+        for model in gemini_models:
             candidates.append(LLMEndpoint("gemini", GEMINI_BASE, gemini_key, model))
 
     seen: set[tuple[str, str, str]] = set()
@@ -778,8 +801,10 @@ def _rank_model(label: str, model: str) -> int:
     if any(token in name for token in _NON_CHAT):
         return -1000
     if label == "gemini":
-        if name == "gemini-3.5-flash-lite":
+        if name == "gemini-2.5-flash":
             return 140
+        if name == "gemini-2.0-flash":
+            return 135
         if name == "gemini-flash-latest":
             return 130
         if name.endswith("-flash-latest"):
@@ -798,10 +823,12 @@ def _rank_model(label: str, model: str) -> int:
         return 140
     if "gpt-oss-20b" in name:
         return 130
-    # qwen has a strict 1,000 output-token/min cap on Groq; rank it last so
-    # discovery never promotes it above llama/mixtral/chat models.
+    # Fast qwen/gpt-oss models are preferred; only models explicitly marked as
+    # rate-limited are ranked lower.
     if any(token in name for token in _RATE_LIMITED_MODEL_TOKENS):
         return 45
+    if "qwen" in name:
+        return 145
     if "llama" in name:
         return 110
     if "mixtral" in name:
