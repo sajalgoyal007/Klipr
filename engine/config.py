@@ -79,28 +79,27 @@ class Config:
     # optional provider keys enable automatic Groq ↔ Gemini fallback.
     llm_base_url: str = field(default_factory=lambda: _env("LLM_BASE_URL").rstrip("/"))
     llm_api_key: str = field(default_factory=lambda: _env("LLM_API_KEY"))
-    llm_model: str = field(default_factory=lambda: _env("LLM_MODEL", "llama-3.3-70b-versatile"))
+    llm_model: str = field(default_factory=lambda: _env("LLM_MODEL", "openai/gpt-oss-120b"))
     llm_timeout: int = field(default_factory=lambda: _env_int("LLM_TIMEOUT", 90))
     groq_api_key: str = field(default_factory=lambda: _env("GROQ_API_KEY"))
     groq_model: str = field(
-        default_factory=lambda: _env("GROQ_MODEL", "openai/gpt-oss-120b")
+        default_factory=lambda: _env("GROQ_MODEL", "qwen/qwen3.8-27b")
     )
     # Ordered Groq models tried when the primary Groq model is unavailable.
     groq_models: tuple[str, ...] = field(
         default_factory=lambda: _env_list(
             "GROQ_FALLBACK_MODELS",
-            "llama-3.3-70b-versatile,llama-3.1-8b-instant",
+            "openai/gpt-oss-120b",
         )
     )
     gemini_api_key: str = field(default_factory=lambda: _env("GEMINI_API_KEY"))
-    # Use the live model ID directly so the first request never 404s into the
-    # expensive `/models` discovery round-trip.
+    # Prefer a fast, currently available Gemini text model.
     gemini_model: str = field(
-        default_factory=lambda: _env("GEMINI_MODEL", "gemini-3.5-flash-lite")
+        default_factory=lambda: _env("GEMINI_MODEL", "gemini-2.5-flash")
     )
     gemini_models: tuple[str, ...] = field(
         default_factory=lambda: _env_list(
-            "GEMINI_FALLBACK_MODELS", "gemini-flash-latest"
+            "GEMINI_FALLBACK_MODELS", "gemini-2.0-flash,gemini-flash-latest"
         )
     )
     # Gemini native image generation (same GEMINI_API_KEY). This is the fastest

@@ -1181,9 +1181,10 @@ def render_web_story(
     # fewer pixels than 1080x1920 @ 30fps. Flat vector art survives the lanczos
     # upscale cleanly, and the ASS captions are burned *after* the scale so
     # they stay crisp at the final 1080x1920 resolution.
-    fps = max(20, min(24, int(getattr(config, "web_fps", 24) or 24)))
+    low_memory = bool(getattr(config, "low_memory_mode", False))
+    fps = 20 if low_memory else max(20, min(24, int(getattr(config, "web_fps", 24) or 24)))
     quality = max(60, min(95, int(getattr(config, "web_jpeg_quality", 92) or 92)))
-    capture_w = 720 if out_w >= 720 else out_w
+    capture_w = 540 if low_memory and out_w >= 540 else (720 if out_w >= 720 else out_w)
     capture_h = max(1, int(round(capture_w * out_h / max(1, out_w))))
     stage_scale = capture_w / max(1, out_w)
 

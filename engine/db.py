@@ -278,6 +278,17 @@ class Database:
             self.client.table("viral_ideas").update({"status": "completed" if drafts else "queued",
                 "processing_job_id": None, "processing_started_at": None}).eq("id", row["id"]).eq("status", "processing").execute()
 
+    def release_all_processing(self) -> None:
+        """Boot-time recovery: a restarted container owns no live jobs."""
+        rows = self.client.table("viral_ideas").select("id").eq("status", "processing").execute().data or []
+        for row in rows:
+            has_draft = self.client.table("drafts").select("id").eq("idea_id", row["id"]).limit(1).execute().data
+            self.client.table("viral_ideas").update({
+                "status": "completed" if has_draft else "queued",
+                "processing_job_id": None,
+                "processing_started_at": None,
+            }).eq("id", row["id"]).eq("status", "processing").execute()
+
     def get_drafts(self, limit: int = 100) -> list[dict[str, Any]]:
         return (
             self.client.table("drafts")

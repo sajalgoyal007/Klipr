@@ -684,9 +684,8 @@ def normalize_base_url(base_url: str) -> str:
     return value.rstrip("/")
 
 
-# Groq caps ``qwen/qwen3.8-27b`` at ~1,000 output tokens/minute, so a full story
-# 429s almost every run. Keep it as a last resort instead of first choice.
-_RATE_LIMITED_MODEL_TOKENS = ("qwen",)
+# Prefer fast, currently available cloud models (ordered in config).
+_RATE_LIMITED_MODEL_TOKENS: tuple[str, ...] = ()
 _RECOMMENDED_GROQ_MODEL = "openai/gpt-oss-120b"
 
 

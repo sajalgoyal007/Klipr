@@ -36,6 +36,10 @@ log = logging.getLogger("klipr.api")
 
 
 class StudioService:
+    def recover_startup(self) -> None:
+        from db import Database
+        Database().release_all_processing()
+
     def eligibility(self) -> dict[str, Any]:
         from db import Database
         from config import CFG
@@ -283,6 +287,11 @@ def main() -> None:
     server = StudioServer((args.host, args.port), service=service)
     autopilot_enabled = (not args.no_autopilot) and bool(getattr(CFG, "autopilot_enabled", True))
     if autopilot_enabled:
+        try:
+            service.recover_startup()
+            log.info("Startup recovery: cleared orphaned processing claims")
+        except Exception:
+            log.exception("Startup recovery failed (continuing)")
         interval = CFG.autopilot_interval_hours
         t = threading.Thread(target=_autopilot_loop, args=(server, interval, min_score), daemon=True, name="klipr-autopilot")
         server.autopilot_thread = t
