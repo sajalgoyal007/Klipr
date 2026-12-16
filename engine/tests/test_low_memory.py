@@ -31,6 +31,36 @@ class LowMemoryTests(unittest.TestCase):
         self.assertFalse(cfg.low_memory_mode)
         self.assertEqual(cfg.web_render_workers, 3)
 
+    def test_render_forces_low_memory_over_stale_env(self):
+        with patch.dict(
+            os.environ,
+            {
+                "RENDER": "true",
+                "LOW_MEMORY_MODE": "false",
+                "WEB_RENDER_WORKERS": "3",
+            },
+        ):
+            cfg = Config()
+        self.assertTrue(cfg.low_memory_mode)
+        self.assertEqual(cfg.web_render_workers, 1)
+
+    def test_capture_streams_frames_without_buffering(self):
+        seen: list[tuple[int, bytes]] = []
+
+        def fake_shard(html, payload, indices, fps, quality, stage_scale, viewport,
+                       browser_args, on_frame):
+            for index in indices:
+                on_frame(index, bytes([index]))
+            return []
+
+        with patch.object(wr, "_capture_shard", side_effect=fake_shard):
+            captured = wr._capture_frames(
+                "html", {}, 4, 20, 90, 0.5, (540, 960), 1, None,
+                on_frame=lambda index, shot: seen.append((index, shot)),
+            )
+        self.assertEqual(captured, [])
+        self.assertEqual(seen, [(0, b"\x00"), (1, b"\x01"), (2, b"\x02"), (3, b"\x03")])
+
     def test_browser_args_include_low_memory_flags(self):
         cfg = replace(CFG, low_memory_mode=True, web_render_workers=4)
         args = wr._browser_args(cfg)

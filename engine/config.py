@@ -387,6 +387,12 @@ class Config:
     target_duration_seconds: int = 35
 
     def __post_init__(self) -> None:
+        # Render's small-tier containers die if Chromium and the frame buffer
+        # coexist with the API process. Force the safe path regardless of an
+        # older LOW_MEMORY_MODE=false value still set in the dashboard.
+        on_render = os.getenv("RENDER", "").strip().lower() in {"1", "true", "yes"}
+        if on_render and not self.low_memory_mode:
+            object.__setattr__(self, "low_memory_mode", True)
         # Frozen dataclass: override the requested worker count rather than
         # trusting a stale WEB_RENDER_WORKERS value from an existing .env.
         if self.low_memory_mode and self.web_render_workers != 1:

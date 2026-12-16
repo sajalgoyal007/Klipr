@@ -33,7 +33,7 @@ import subprocess
 import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from animator import (
     _ambient_bed,
@@ -986,8 +986,13 @@ def _capture_shard(
     stage_scale: float,
     viewport: tuple[int, int],
     browser_args: list[str] | None = None,
+    on_frame: Callable[[int, bytes], None] | None = None,
 ) -> list[tuple[int, bytes]]:
-    """Capture one contiguous run of frames in its own Chromium instance."""
+    """Capture one contiguous run of frames in its own Chromium instance.
+
+    ``on_frame`` streams each JPEG to FFmpeg immediately. Low-memory cloud
+    renders use it so a 50 s Short never holds ~1,000 frames in RAM.
+    """
     sync_playwright = _require_playwright()
     frames: list[tuple[int, bytes]] = []
     with sync_playwright() as playwright:
@@ -1021,7 +1026,12 @@ def _capture_shard(
                         "d => d.indices.map(i => window.__kliprFrame(i/d.fps,d.quality))",
                         {"indices": batch, "fps": fps, "quality": quality / 100},
                     )
-                    frames.extend((i, base64.b64decode(image)) for i, image in zip(batch, images))
+                    for index, image in zip(batch, images):
+                        shot = base64.b64decode(image)
+                        if on_frame is not None:
+                            on_frame(index, shot)
+                        else:
+                            frames.append((index, shot))
                 context.close()
                 return frames
             page.wait_for_timeout(120)
@@ -1072,9 +1082,11 @@ def _capture_shard(
                             index,
                             exc,
                         )
-                frames.append(
-                    (index, page.screenshot(type="jpeg", quality=quality))
-                )
+                shot = page.screenshot(type="jpeg", quality=quality)
+                if on_frame is not None:
+                    on_frame(index, shot)
+                else:
+                    frames.append((index, shot))
             context.close()
         finally:
             browser.close()
@@ -1091,6 +1103,7 @@ def _capture_frames(
     viewport: tuple[int, int],
     workers: int,
     browser_args: list[str] | None = None,
+    on_frame: Callable[[int, bytes], None] | None = None,
 ) -> list[bytes]:
     """Capture all frames, sharded across Chromium instances for CPU parallelism.
 
@@ -1105,6 +1118,12 @@ def _capture_frames(
         size = math.ceil(frames / workers)
         shards = [list(range(start, min(frames, start + size))) for start in range(0, frames, size)]
         shards = [shard for shard in shards if shard][:workers]
+    if on_frame is not None and workers == 1:
+        _capture_shard(
+            html, payload, shards[0], fps, quality, stage_scale, viewport,
+            browser_args, on_frame,
+        )
+        return []
     results: list[list[tuple[int, bytes]]] = []
     if len(shards) == 1:
         results = [
@@ -1368,6 +1387,10 @@ def render_web_story(
                 stdout=subprocess.DEVNULL,
                 stderr=error_handle,
             )
+            def write_frame(index: int, shot: bytes) -> None:
+                assert process.stdin is not None
+                process.stdin.write(shot)
+
             captured = _capture_frames(
                 html,
                 payload,
@@ -1378,6 +1401,7 @@ def render_web_story(
                 (capture_w, capture_h),
                 workers,
                 _browser_args(config),
+                on_frame=write_frame if low_memory else None,
             )
             assert process.stdin is not None
             for shot in captured:
