@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import deque
 from pathlib import Path
 
 log = logging.getLogger("klipr.jobs")
@@ -37,12 +38,17 @@ class StudioJobs:
         self.lock = lock
         self.state_lock = threading.Lock()
         self.current = {"stage": "idle", "job_id": None, "started_at": None, "result": None}
+        self.log_tail: deque[str] = deque(maxlen=40)
         self.process = None
         self.thread = None
 
+    def _remember(self, line: str) -> None:
+        with self.state_lock:
+            self.log_tail.append(line.strip()[-400:])
+
     def snapshot(self) -> dict:
         with self.state_lock:
-            return dict(self.current)
+            return {**self.current, "log": list(self.log_tail)}
 
     def start(self, kind: str, idea_id: int | None = None, boot: bool = False) -> dict:
         if not self.lock.acquire(blocking=False):
@@ -50,6 +56,7 @@ class StudioJobs:
         job_id = uuid.uuid4().hex
         with self.state_lock:
             self.current = {"stage": "starting", "job_id": job_id, "started_at": time.time(), "result": None}
+            self.log_tail.clear()
         try:
             env = {**os.environ, "KLIPR_JOB_ID": job_id, "PYTHONUNBUFFERED": "1"}
             args = [sys.executable, str(Path(__file__).with_name("api_server.py")), "--job", kind]
@@ -81,6 +88,7 @@ class StudioJobs:
                     if "result" in message:
                         self.current["result"] = message["result"]
             except (ValueError, TypeError):
+                self._remember(line)
                 log.info("job: %s", line.rstrip())
 
     def _watch(self, process, job_id: str) -> None:
@@ -93,10 +101,12 @@ class StudioJobs:
             stopped = True
             if process.returncode:
                 stage = "error"
+                self._remember(f"process exited with code {process.returncode}")
         except subprocess.TimeoutExpired:
             stage = "timed_out"
             stop_tree(process)
             stopped = True
+            self._remember("watchdog terminated job after 12 minutes")
             log.error("Watchdog terminated stale job %s after 12 minutes", job_id)
         finally:
             if stopped:

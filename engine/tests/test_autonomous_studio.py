@@ -85,7 +85,9 @@ class AutonomousStudioTests(unittest.TestCase):
                 jobs._watch(process,"test-owner")
             self.assertIsNotNone(process.poll())
             self.assertFalse(lock.locked())
-            self.assertEqual(jobs.snapshot()["stage"],"timed_out")
+            snapshot = jobs.snapshot()
+            self.assertEqual(snapshot["stage"],"timed_out")
+            self.assertTrue(any("watchdog" in line for line in snapshot["log"]))
             database.return_value.recover_job.assert_called_once_with("test-owner")
         finally:
             if process.poll() is None: process.kill(); process.wait()
