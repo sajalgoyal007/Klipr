@@ -152,6 +152,14 @@ class Producer:
         self.brain = Brain(self.db)
         self.controller = QAController(self.db, config)
 
+    def publish_existing(self, draft_id: int) -> dict[str, Any]:
+        """Publish an archived cloud draft; uploader downloads video_url if local media is absent."""
+        from uploader import publish_draft
+        rows = self.db.client.table("drafts").select("*").eq("id", draft_id).limit(1).execute().data
+        if not rows:
+            raise LookupError("Draft not found")
+        return publish_draft(self.db, rows[0])
+
     def run(self, idea_id: int) -> dict[str, Any] | None:
         idea = self.db.get_idea(idea_id)
         if not idea:

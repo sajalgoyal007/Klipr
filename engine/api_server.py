@@ -22,6 +22,7 @@ Autopilot (background, same process):
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import logging
 import os
@@ -33,6 +34,16 @@ from urllib.parse import urlsplit
 from studio_jobs import StudioJobs, progress
 
 log = logging.getLogger("klipr.api")
+
+
+def public_payload(value):
+    """Defense in depth: settings secrets never cross the HTTP boundary."""
+    if isinstance(value, dict):
+        return {k: public_payload(v) for k, v in value.items()
+                if k not in {"youtube_tokens", "youtube_oauth_json", "client_secret", "refresh_token", "access_token"}}
+    if isinstance(value, list):
+        return [public_payload(item) for item in value]
+    return value
 
 
 class StudioService:
@@ -62,6 +73,11 @@ class StudioService:
         ideas = [row for row in db.get_top_queued_ideas(limit=400, pool=400)
                  if row["id"] in new_ids]
         return {"status": "ok", "count": len(ideas), "ideas": ideas}
+
+    def publish(self, draft_id: int) -> dict[str, Any]:
+        from producer import Producer
+        progress("publishing")
+        return Producer().publish_existing(draft_id)
 
     def produce(self, idea_id: int | None = None, min_score: int = 0) -> dict[str, Any]:
         from db import Database
@@ -161,7 +177,7 @@ class StudioHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
 
     def _reply(self, status: int, body: dict[str, Any], *, head: bool = False) -> None:
-        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        data = json.dumps(public_payload(body), ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self._cors()
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -213,8 +229,14 @@ class StudioHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
-        if path not in {"/scout", "/produce", "/autopilot"}:
+        if path not in {"/scout", "/produce", "/autopilot", "/publish"}:
             return self._reply(404, {"error": "Not found"})
+        if path == "/publish":
+            from config import CFG
+            secret = os.getenv("KLIPR_API_SECRET") or os.getenv("API_SECRET") or CFG.supabase_service_key
+            supplied = self.headers.get("Authorization", "")
+            if not secret or not hmac.compare_digest(supplied, f"Bearer {secret}"):
+                return self._reply(401, {"error": "Unauthorized"})
         try:
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 <= size <= 16384:
@@ -222,12 +244,14 @@ class StudioHandler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(size).decode("utf-8")) if size else {}
             if not isinstance(body, dict):
                 raise ValueError("JSON object required")
-            idea_id = body.get("idea_id")
+            idea_id = body.get("draft_id") if path == "/publish" else body.get("idea_id")
+            if path == "/publish" and (type(idea_id) is not int or idea_id <= 0):
+                raise ValueError("draft_id must be a positive integer")
             if idea_id is not None and (type(idea_id) is not int or idea_id <= 0):
                 raise ValueError("idea_id must be a positive integer")
         except (ValueError, UnicodeError) as exc:
             return self._reply(400, {"error": str(exc)})
-        if type(self.server.service) is StudioService or body.get("background") is True or path == "/autopilot":
+        if type(self.server.service) is StudioService or body.get("background") is True or path in {"/autopilot", "/publish"}:
             result = self.server.jobs.start(path.lstrip("/"), idea_id)
             return self._reply(409 if result["status"] == "busy" else 202, result)
         if not self.server.job_lock.acquire(blocking=False):
@@ -253,7 +277,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=int(os.getenv("PORT", "8001")))
     parser.add_argument("--once", action="store_true", help="Run one autopilot cycle and exit")
     parser.add_argument("--no-autopilot", action="store_true", help="Serve API only")
-    parser.add_argument("--job", choices=("scout", "produce", "autopilot"))
+    parser.add_argument("--job", choices=("scout", "produce", "autopilot", "publish"))
     parser.add_argument("--idea-id", type=int)
     parser.add_argument("--boot", action="store_true")
     args = parser.parse_args()
@@ -270,6 +294,8 @@ def main() -> None:
                     result = {"status": "idle", **eligible}
                 else:
                     result = run_autopilot_cycle(service, threading.Lock(), min_score)
+            elif args.job == "publish":
+                result = service.publish(args.idea_id)
             elif args.job == "scout":
                 result = service.scout()
             else:

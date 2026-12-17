@@ -38,29 +38,8 @@ def _google_error(response: requests.Response) -> str:
 
 
 def _valid_access_token(db: Database, tokens: dict[str, Any]) -> str:
-    access = str(tokens.get("access_token") or "")
-    expires_at = int(tokens.get("expires_at") or 0)
-    if access and expires_at - 90_000 > int(time.time() * 1000):
-        return access
-    refresh = str(tokens.get("refresh_token") or "")
-    if not refresh:
-        raise RuntimeError("YouTube token expired and no refresh token is stored.")
-    client_id = os.getenv("GOOGLE_CLIENT_ID", "").strip()
-    client_secret = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
-    if not client_id or not client_secret:
-        raise RuntimeError("GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET are not configured.")
-    response = requests.post(TOKEN_ENDPOINT, data={
-        "client_id": client_id,
-        "client_secret": client_secret,
-        "refresh_token": refresh,
-        "grant_type": "refresh_token",
-    }, timeout=30)
-    if not response.ok:
-        raise RuntimeError(f"Google token refresh failed: {_google_error(response)}")
-    refreshed = response.json()
-    merged = {**tokens, **refreshed, "expires_at": int(time.time() * 1000) + int(refreshed.get("expires_in", 0)) * 1000}
-    db.client.table("settings").update({"youtube_tokens": merged}).eq("id", 1).execute()
-    return str(refreshed["access_token"])
+    from youtube_upload import valid_access_token
+    return valid_access_token(db, tokens)
 
 
 def _video_bytes(db: Database, draft: dict[str, Any]) -> bytes:
@@ -103,7 +82,7 @@ def publish_draft(db: Database, draft: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError("Video file is empty or truncated.")
     claim = uuid.uuid4().hex
     claimed = db.client.table("drafts").update({"publication_claim": claim}).eq(
-        "id", draft["id"]).is_("publication_claim", "null").is_("youtube_video_id", "null").neq("status", "rejected").execute().data
+        "id", draft["id"]).is_("publication_claim", "null").is_("youtube_video_id", "null").in_("status", ["scheduled", "approved", "waiting_ok"]).execute().data
     if not claimed:
         return {"published": False, "reason": "publication already claimed"}
     description = str(draft.get("description") or "").strip()
@@ -144,7 +123,7 @@ def publish_draft(db: Database, draft: dict[str, Any]) -> dict[str, Any]:
     db.client.table("drafts").update({
         "status": "posted",
         "youtube_video_id": video_id,
-    }).eq("id", draft["id"]).execute()
+    }).eq("id", draft["id"]).eq("publication_claim", claim).execute()
     watch = f"https://www.youtube.com/watch?v={video_id}"
     log.info("Published draft %s -> %s", draft.get("id"), watch)
     return {"published": True, "video_id": video_id, "watch_url": watch}

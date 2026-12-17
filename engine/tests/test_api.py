@@ -1,6 +1,7 @@
 from __future__ import annotations
 import http.client
 import json
+import os
 import sys
 import threading
 import unittest
@@ -34,6 +35,14 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(result["ideas"][0]["title"],"नई कहानी")
         result=requests.post(self.url+"/produce",json={"idea_id":21},timeout=5).json()
         self.assertEqual((result["idea_id"],result["draft_status"]),(21,"waiting_ok"))
+    def test_publish_requires_secret_and_valid_draft(self):
+        with patch.dict(os.environ, {"KLIPR_API_SECRET": "test-secret"}), patch.object(self.server.jobs, "start", return_value={"status":"accepted"}) as start:
+            self.assertEqual(requests.post(self.url+"/publish",json={"draft_id":30},timeout=5).status_code,401)
+            headers={"Authorization":"Bearer test-secret"}
+            self.assertEqual(requests.post(self.url+"/publish",json={"draft_id":True},headers=headers,timeout=5).status_code,400)
+            start.assert_not_called()
+            self.assertEqual(requests.post(self.url+"/publish",json={"draft_id":30},headers=headers,timeout=5).status_code,202)
+            start.assert_called_once_with("publish",30)
     def test_head_and_root_healthcheck(self):
         root = requests.get(self.url+"/",timeout=5)
         self.assertEqual(root.status_code,200)

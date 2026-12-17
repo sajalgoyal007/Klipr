@@ -69,6 +69,7 @@ export async function PATCH(request: Request) {
   if (body.disconnect_youtube === true) {
     patch.youtube_connected = false;
     patch.youtube_tokens = {};
+    patch.youtube_oauth_json = {};
   }
 
   if (Object.keys(patch).length === 0) {
@@ -80,7 +81,7 @@ export async function PATCH(request: Request) {
       .from("settings")
       .update(patch)
       .eq("id", 1)
-      .select("*")
+      .select("id,mode,daily_limit,auto_publish,posting_slots,video_mode,youtube_connected,updated_at")
       .maybeSingle();
     if (updateError) {
       if (/video_mode/i.test(updateError.message)) {
@@ -93,7 +94,7 @@ export async function PATCH(request: Request) {
     }
     if (!data) return jsonError("Settings row not found. Run supabase/schema.sql first.", 500);
 
-    const { youtube_tokens: _tokens, ...safe } = data as Record<string, unknown>;
+    const { youtube_tokens: _tokens, youtube_oauth_json: _oauth, ...safe } = data as Record<string, unknown>;
     return NextResponse.json({ settings: safe });
   } catch (err) {
     return handleRouteError(err);
