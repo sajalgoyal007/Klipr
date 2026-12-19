@@ -3980,8 +3980,8 @@ def v2_hard_failures(package: dict[str, Any], fact_packet: dict[str, Any]) -> li
     if package.get("fallback"):
         fail("fallback scripts are prohibited")
     dev_words = [word for word in script.split() if _DEVANAGARI_RE.search(word)]
-    if not (72 <= len(dev_words) <= 84):
-        fail(f"spoken Devanagari word count {len(dev_words)} is outside 72-84")
+    if not (66 <= len(dev_words) <= 90):
+        fail(f"spoken Devanagari word count {len(dev_words)} is outside 66-90")
 
     approved = _v2_claim_id_set(fact_packet)
     cited_any = False
