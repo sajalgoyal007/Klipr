@@ -3481,6 +3481,10 @@ def _groq_v2_chat(
                     f"Groq returned HTTP {status} after {attempt + 1} attempts",
                     status=status,
                 )
+            if status == 400 and schema is not None and "response_format" in payload:
+                payload = dict(payload)
+                payload.pop("response_format", None)
+                continue
             if status >= 400:
                 raise RuntimeError(f"Groq returned HTTP {status}")
             return _extract_json(_v2_response_text(response.json(), "groq"))
