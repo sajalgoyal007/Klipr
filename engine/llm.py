@@ -3658,11 +3658,18 @@ def _v2_normalize(
     raw_scenes = data.get("scenes")
     if not isinstance(raw_scenes, list):
         raise ValueError("V2 writer returned no scenes")
+    motions = ["punch_in", "detail_crop", "pull_out", "reveal", "punch_in", "pull_out"]
+    sfxs = ["boom", "whoosh", "pulse", "riser", "chime", "boom"]
     scenes: list[dict[str, Any]] = []
-    for raw in raw_scenes:
+    for index, raw in enumerate(raw_scenes):
         if not isinstance(raw, dict):
-            scenes.append({})
-            continue
+            raw = {}
+        motion = str(raw.get("motion") or "").strip().lower()
+        sfx = str(raw.get("sfx_cue") or raw.get("sfx") or "").strip().lower()
+        if motion not in _V2_VISUAL_MOTIONS:
+            motion = motions[index] if index < len(motions) else "pull_out"
+        if sfx not in _V2_VISUAL_SFX:
+            sfx = sfxs[index] if index < len(sfxs) else "pulse"
         scenes.append(
             {
                 "text": " ".join(str(raw.get("text") or "").split()),
@@ -3670,13 +3677,11 @@ def _v2_normalize(
                 "visual_prompt": " ".join(
                     str(raw.get("visual_prompt") or raw.get("image_prompt") or "").split()
                 ),
-                "motion": str(raw.get("motion") or "").strip().lower(),
-                "sfx_cue": str(raw.get("sfx_cue") or "").strip().lower(),
+                "motion": motion,
+                "sfx_cue": sfx,
             }
         )
-    script = " ".join(str(data.get("script") or "").split())
-    if not script:
-        script = " ".join(str(scene.get("text") or "") for scene in scenes).strip()
+    script = " ".join(str(scene.get("text") or "") for scene in scenes).strip()
     tags_raw = data.get("tags") or []
     if isinstance(tags_raw, str):
         tags_raw = re.split(r"[,;]", tags_raw)
