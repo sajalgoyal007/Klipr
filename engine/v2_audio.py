@@ -14,6 +14,7 @@ import binascii
 import logging
 import math
 import re
+import time
 import unicodedata
 import wave
 from array import array
@@ -353,21 +354,35 @@ def _groq_words(audio_path: Path, config: Config) -> list[dict]:
     if not key or not audio_path.exists():
         return []
     timeout = max(60, int(getattr(config, "llm_timeout", 120) or 120))
-    try:
-        with audio_path.open("rb") as handle:
-            files = [
-                ("file", (audio_path.name, handle, "audio/wav")),
-                ("model", (None, GROQ_WHISPER_MODEL)),
-                ("language", (None, "hi")),
-                ("response_format", (None, "verbose_json")),
-                ("timestamp_granularities[]", (None, "word")),
-            ]
-            response = requests.post(
-                GROQ_TRANSCRIPTION_URL,
-                headers={"Authorization": f"Bearer {key}"},
-                files=files,
-                timeout=timeout,
+    response = None
+    for attempt in range(3):
+        try:
+            with audio_path.open("rb") as handle:
+                files = [
+                    ("file", (audio_path.name, handle, "audio/wav")),
+                    ("model", (None, GROQ_WHISPER_MODEL)),
+                    ("language", (None, "hi")),
+                    ("response_format", (None, "verbose_json")),
+                    ("timestamp_granularities[]", (None, "word")),
+                ]
+                response = requests.post(
+                    GROQ_TRANSCRIPTION_URL,
+                    headers={"Authorization": f"Bearer {key}"},
+                    files=files,
+                    timeout=timeout,
+                )
+            break
+        except requests.RequestException as exc:
+            log.warning(
+                "Groq Whisper transport failure (attempt %s/3): %s", attempt + 1, exc
             )
+            if attempt < 2:
+                time.sleep(1 + attempt)
+                continue
+            return []
+    if response is None:
+        return []
+    try:
         if response.status_code >= 400:
             log.warning("Groq Whisper HTTP %s", response.status_code)
             return []
