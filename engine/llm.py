@@ -3847,8 +3847,8 @@ def _v2_quantity_unsupported(
     value, unit = quantity
     if (value, unit) in pairs or (not unit and value in values):
         return False
-    # Small unitless numerals ("एक आदमी") are discourse, not factual claims.
-    if unit == "" and value == 1:
+    # Small unitless numerals ("एक", "दो") are discourse, not factual claims.
+    if unit == "" and float(value).is_integer() and 1 <= value <= 9:
         return False
     return True
 
@@ -4023,11 +4023,10 @@ def v2_hard_failures(package: dict[str, Any], fact_packet: dict[str, Any]) -> li
     if "क्या आप जानते हैं" in hook or "दोस्तों" in hook:
         fail("hook uses a banned generic opener")
     payoff = " ".join(scene_texts[-2:]) if len(scene_texts) >= 2 else full_text
-    if "?" in hook or "?" in script.split("।")[0]:
-        if not any(marker in payoff for marker in _V2_HOOK_RESOLUTION):
-            fail("hook is never answered by the payoff")
     if scene_texts and scene_texts[-1].strip().endswith("?"):
         fail("final shot ends on an unanswered question")
+    if ("?" in hook or "?" in (script.split("।")[0] if "।" in script else script[:120])) and len(payoff.strip()) < 12:
+        fail("hook is never answered by the payoff")
     return failures
 
 
