@@ -3387,9 +3387,11 @@ def _v2_response_text(data: Any, provider: str) -> str:
     choices = data.get("choices") or []
     if choices and isinstance(choices[0], dict):
         message = choices[0].get("message") or {}
-        text = message.get("content") if isinstance(message, dict) else None
-        if isinstance(text, str) and text.strip():
-            return text.strip()
+        if isinstance(message, dict):
+            for key in ("content", "reasoning_content", "reasoning"):
+                text = message.get(key)
+                if isinstance(text, str) and text.strip():
+                    return text.strip()
     result = data.get("result")
     if isinstance(result, dict):
         text = result.get("response") or result.get("content")
