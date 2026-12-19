@@ -29,6 +29,8 @@ import json
 import logging
 import random
 import re
+import threading
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -42,6 +44,16 @@ log = logging.getLogger("klipr.llm")
 
 GROQ_BASE = "https://api.groq.com/openai/v1"
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
+
+# V2 cinematic writer / independent QA. These are the only approved reviewers;
+# V2 must never silently route through a template or a weaker writer model.
+V2_WRITER_MODEL = "gemini-3.5-flash-lite"
+V2_REVIEWER_MODEL = "openai/gpt-oss-120b"
+V2_QA_BACKUP_MODEL = "@cf/qwen/qwen3.8-27b"
+V2_GEMINI_URL = (
+    "https://generativelanguage.googleapis.com/v1beta/models/"
+    "gemini-3.5-flash-lite:generateContent"
+)
 
 # Per-process memory of retired model IDs and successfully discovered ones, so
 # only the first generation pays the 404/discovery round-trip.
@@ -689,12 +701,11 @@ def normalize_base_url(base_url: str) -> str:
 _RATE_LIMITED_MODEL_TOKENS: tuple[str, ...] = ()
 _RECOMMENDED_LLM_MODEL = "openai/gpt-oss-120b"
 _RECOMMENDED_GROQ_MODEL = "openai/gpt-oss-120b"
-_PREFERRED_GROQ_MODELS = ("qwen/qwen3.8-27b", "openai/gpt-oss-120b")
+_PREFERRED_GROQ_MODELS = ("openai/gpt-oss-120b", "qwen/qwen3.8-27b")
 _PREFERRED_GEMINI_MODELS = ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest")
 _DEAD_MODEL_REPLACEMENTS = {
     "llama-3.3-70b-versatile": _RECOMMENDED_LLM_MODEL,
     "llama-3.1-8b-instant": _RECOMMENDED_LLM_MODEL,
-    "gemini-3.5-flash-lite": "gemini-2.5-flash",
 }
 
 
@@ -2492,70 +2503,6 @@ def _sanitize_motion_scenes(scenes: list[dict[str, Any]]) -> list[dict[str, Any]
     return scenes
 
 
-# Zero-cost structured explainer used when no LLM is configured for motion mode.
-# Every beat maps to one widget and stays family-safe, honest and logical.
-_MOTION_FALLBACK_BEATS: tuple[dict[str, Any], ...] = (
-    {
-        "text": "सिर्फ 20 प्रतिशत लोग अपनी अच्छी शुरुआत को रोज़ निभा पाते हैं।",
-        "keywords": "growth analytics dashboard",
-        "widget_type": "stat",
-        "metric_from": "0%",
-        "metric_to": "20%",
-        "metric_label": "दर्शक",
-        "step_label": "छोटी शुरुआत, बड़ा बदलाव",
-        "badge": "मुख्य आँकड़ा",
-        "sfx_cue": "pop",
-    },
-    {
-        "text": "पहले ध्यान खींचो, फिर भरोसा बनाओ, और अंत में एक साफ़ कदम बताओ।",
-        "keywords": "three step workflow",
-        "widget_type": "steps",
-        "step_label": "तीन आसान कदम",
-        "steps": ["ध्यान खींचो", "भरोसा बनाओ", "साफ़ कदम बताओ"],
-        "badge": "कैसे करें",
-        "sfx_cue": "click",
-    },
-    {
-        "text": "पुराने तरीके में 10 प्रतिशत नतीजा मिलता था, नए तरीके में 60 प्रतिशत मिलता है।",
-        "keywords": "before after comparison",
-        "widget_type": "comparison",
-        "metric_from": "10%",
-        "metric_to": "60%",
-        "metric_label": "नतीजा",
-        "step_label": "पुराना बनाम नया",
-        "badge": "पहले और बाद",
-        "sfx_cue": "whoosh",
-    },
-    {
-        "text": "जब शुरुआत साफ हो, तो दर्शक 90 प्रतिशत तक वीडियो पूरा देखते हैं।",
-        "keywords": "retention ring metric",
-        "widget_type": "metric",
-        "metric_from": "0%",
-        "metric_to": "90%",
-        "metric_label": "जुड़ाव",
-        "step_label": "साफ़ शुरुआत का असर",
-        "badge": "साबित बात",
-        "sfx_cue": "pop",
-    },
-    {
-        "text": "बड़ी बात यह है कि एक छोटा साफ़ संदेश ही सबसे ज़्यादा याद रहता है।",
-        "keywords": "kinetic typography big idea",
-        "widget_type": "typo",
-        "step_label": "एक छोटी बड़ी बात",
-        "badge": "मुख्य बात",
-        "sfx_cue": "whoosh",
-    },
-    {
-        "text": "आज बस एक छोटा कदम चुनो, उसी से तुम्हारा अगला बड़ा बदलाव शुरू होगा।",
-        "keywords": "next step call to action",
-        "widget_type": "tip",
-        "step_label": "आज का अगला कदम",
-        "badge": "अगला कदम",
-        "sfx_cue": "click",
-    },
-)
-
-
 def _motion_caption_highlights(scene: dict[str, Any], limit: int = 2) -> list[str]:
     tokens = re.findall(r"[A-Za-z0-9\u0900-\u097F]+", str(scene.get("caption") or ""))
     ranked = sorted({token for token in tokens if len(token) >= 4}, key=lambda w: -len(w))
@@ -2563,39 +2510,10 @@ def _motion_caption_highlights(scene: dict[str, Any], limit: int = 2) -> list[st
 
 
 def motion_fallback_package(idea: dict[str, Any]) -> dict[str, Any]:
-    """Zero-cost Hindi explainer used when no LLM is configured for motion mode."""
-    scenes: list[dict[str, Any]] = []
-    for beat in _MOTION_FALLBACK_BEATS:
-        scene = dict(beat)
-        scene["image_prompt"] = _storybook_image(scene.get("keywords", "motion graphics card"))
-        scenes.append(scene)
-    scenes = fit_word_budget(scenes, low=70, high=90, max_scenes=6, min_scenes=6)
-    scenes = _sanitize_motion_scenes(scenes)
-    scenes = _apply_captions(scenes)
-    for scene in scenes:
-        scene["highlight_words"] = _motion_caption_highlights(scene)
-
-    script = " ".join(scene["text"] for scene in scenes)
-    topic = _title_case_topic(idea.get("title", ""))
-    if _DEVANAGARI_RE.search(topic) and len(topic) <= 62:
-        display_title = topic
-    else:
-        display_title = "एक छोटी आदत, बड़ा बदलाव"
-
-    return {
-        "title": truncate(f"{display_title} #Shorts", 92),
-        "description": truncate(
-            f"{display_title} — एक साफ, आसान तरीका जो आज ही काम आएगा। "
-            "#Shorts #Hindi #Explainer",
-            290,
-        ),
-        "tags": ["hindi", "explainer", "motion", "growth", "shorts", "viral"],
-        "scenes": scenes,
-        "script": script,
-        "angle": "Motion Graphics Explainer",
-        "video_mode": "motion_graphics",
-        "fallback": True,
-    }
+    """Disabled: V2 rendering requires an approved, grounded script."""
+    raise RuntimeError(
+        "Motion fallback scripts are disabled in V2; approved script required"
+    )
 
 
 def _pick_fallback_theme(idea: dict[str, Any]) -> dict[str, Any]:
@@ -3348,16 +3266,14 @@ def score_quality(
     config: Config = CFG,
     video_mode: str = "cinematic",
 ) -> dict[str, Any]:
-    """Fast LLM hook/script review (0–100), with a free heuristic fallback."""
+    """LLM hook/script review; unavailable review fails closed."""
     animated = video_mode == "animated_2d"
     motion = video_mode == "motion_graphics"
     hook = next(
         (s.strip() for s in re.split(r"(?<=[.!?।])\s+", script or "") if s.strip()), ""
     )
     if not llm_available(config):
-        result = heuristic_quality(hook, script, video_mode=video_mode, config=config)
-        log.info("QA heuristic score %s/100 (%s)", result["score"], result["reason"])
-        return result
+        return _v2_qa_pending()
 
     if motion:
         template = MOTION_QUALITY_PROMPT
@@ -3401,7 +3317,916 @@ def score_quality(
         log.info("QA LLM score %s/100 (%s)", score, result["reason"])
         return result
     except Exception as exc:
-        log.warning("LLM QA failed (%s) — using heuristic QA", exc)
-        result = heuristic_quality(hook, script, video_mode=video_mode, config=config)
-        result["reason"] = f"{result['reason']} (LLM QA unavailable)"
-        return result
+        log.warning("LLM QA unavailable (%s)", type(exc).__name__)
+        return _v2_qa_pending()
+
+
+# ---------------------------------------------------------------------------
+# V2 cinematic story writer + strict independent QA
+#
+# V2 never uses a template writer and never uses the legacy heuristic scorer.
+# The writer is Gemini 3.5 Flash-Lite (native JSON endpoint) with a single,
+# explicitly approved Groq fallback. The reviewer is a *separate* Groq model
+# (with a Cloudflare backup only on 429/503), serialized through one global
+# lock so no two Groq calls are ever in flight at the same time.
+# ---------------------------------------------------------------------------
+
+_GROQ_LOCK = threading.Lock()
+_V2_GROQ_LOCK = _GROQ_LOCK  # explicit alias for callers inspecting the gate
+_V2_GROQ_MAX_RETRIES = 2  # initial attempt + 2 retries
+_V2_RETRYABLE_STATUSES = (429, 503)
+
+
+class _GroqUnavailable(RuntimeError):
+    """Groq is rate-limited/unavailable and the approved backup may be used."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def _v2_status(response: Any) -> int:
+    try:
+        return int(getattr(response, "status_code", 200) or 200)
+    except (TypeError, ValueError):
+        return 200
+
+
+def _v2_retry_delay(response: Any, attempt: int) -> float:
+    """Honour Retry-After; fall back to a short exponential backoff."""
+    headers = getattr(response, "headers", None) or {}
+    raw = None
+    try:
+        raw = headers.get("Retry-After") or headers.get("retry-after")
+    except AttributeError:
+        raw = None
+    if raw is not None:
+        try:
+            return max(0.0, float(str(raw).strip()))
+        except (TypeError, ValueError):
+            pass
+    return min(30.0, 0.5 * (2 ** attempt))
+
+
+def _v2_response_text(data: Any, provider: str) -> str:
+    """Pull the model's text out of Gemini / OpenAI / Cloudflare JSON bodies."""
+    if not isinstance(data, dict):
+        raise ValueError("V2 reviewer returned a non-object response")
+    if provider == "gemini":
+        candidates = data.get("candidates") or []
+        if candidates and isinstance(candidates[0], dict):
+            content = candidates[0].get("content") or {}
+            parts = content.get("parts") or [] if isinstance(content, dict) else []
+            text = "".join(
+                str(part.get("text") or "")
+                for part in parts
+                if isinstance(part, dict)
+            ).strip()
+            if text:
+                return text
+    choices = data.get("choices") or []
+    if choices and isinstance(choices[0], dict):
+        message = choices[0].get("message") or {}
+        text = message.get("content") if isinstance(message, dict) else None
+        if isinstance(text, str) and text.strip():
+            return text.strip()
+    result = data.get("result")
+    if isinstance(result, dict):
+        text = result.get("response") or result.get("content")
+        if isinstance(text, str) and text.strip():
+            return text.strip()
+        inner = result.get("choices") or []
+        if inner and isinstance(inner[0], dict):
+            message = inner[0].get("message") or {}
+            text = message.get("content") if isinstance(message, dict) else None
+            if isinstance(text, str) and text.strip():
+                return text.strip()
+    text = data.get("response")
+    if isinstance(text, str) and text.strip():
+        return text.strip()
+    raise ValueError(f"V2 {provider} response contained no text")
+
+
+def _gemini_native_json(
+    system_instruction: str, user_prompt: str, config: Config = CFG
+) -> dict[str, Any]:
+    """Gemini 3.5 Flash-Lite native generateContent call, strict JSON output.
+
+    The body deliberately omits every sampling parameter (temperature, top_p,
+    top_k, frequency_penalty, presence_penalty). Flash-Lite 3.5 only accepts a
+    ``minimal`` thinking level and JSON is enforced by responseMimeType.
+    ``contents`` is a single user turn, so a model turn can never trail it.
+    """
+    key = _clean_value(getattr(config, "gemini_api_key", ""))
+    if not key:
+        raise RuntimeError("Gemini API key is not configured")
+    headers = {"Content-Type": "application/json", "x-goog-api-key": key}
+    payload: dict[str, Any] = {
+        "system_instruction": {"parts": [{"text": str(system_instruction)}]},
+        "contents": [{"role": "user", "parts": [{"text": str(user_prompt)}]}],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "thinkingConfig": {"thinking_level": "minimal"},
+        },
+    }
+    response = requests.post(
+        V2_GEMINI_URL, headers=headers, json=payload, timeout=config.llm_timeout
+    )
+    status = _v2_status(response)
+    if status >= 400:
+        raise RuntimeError(f"Gemini V2 writer returned HTTP {status}")
+    return _extract_json(_v2_response_text(response.json(), "gemini"))
+
+
+def _groq_v2_chat(
+    messages: list[dict[str, str]],
+    config: Config = CFG,
+    model: str = V2_REVIEWER_MODEL,
+    temperature: float = 0.2,
+    max_tokens: int = 1600,
+    schema: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """One approved Groq model only, serialized by a process-wide lock.
+
+    Retries are capped at two and Retry-After is honoured. A 429/503 that
+    survives the retries raises ``_GroqUnavailable`` so the QA caller may use
+    the Cloudflare backup; every other error is a hard error.
+    """
+    key = _clean_value(getattr(config, "groq_api_key", ""))
+    if not key:
+        raise RuntimeError("Groq API key is not configured")
+    url = f"{normalize_base_url(GROQ_BASE)}/chat/completions"
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {key}"}
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "response_format": {"type": "json_object"},
+    }
+    if schema is not None:
+        payload["response_format"] = {"type": "json_schema", "json_schema": {
+            "name": "v2_quality", "strict": True, "schema": schema}}
+    with _GROQ_LOCK:
+        for attempt in range(_V2_GROQ_MAX_RETRIES + 1):
+            response = requests.post(
+                url, headers=headers, json=payload, timeout=config.llm_timeout
+            )
+            status = _v2_status(response)
+            if status in _V2_RETRYABLE_STATUSES:
+                if attempt < _V2_GROQ_MAX_RETRIES:
+                    time.sleep(_v2_retry_delay(response, attempt))
+                    continue
+                raise _GroqUnavailable(
+                    f"Groq returned HTTP {status} after {attempt + 1} attempts",
+                    status=status,
+                )
+            if status >= 400:
+                raise RuntimeError(f"Groq returned HTTP {status}")
+            return _extract_json(_v2_response_text(response.json(), "groq"))
+    raise RuntimeError("Groq V2 call did not return a result")
+
+
+def _cloudflare_v2_chat(
+    messages: list[dict[str, str]], config: Config = CFG
+) -> dict[str, Any]:
+    """Cloudflare Qwen QA backup. Called only after a Groq 429/503."""
+    account = _clean_value(getattr(config, "cf_account_id", ""))
+    token = _clean_value(getattr(config, "cf_api_token", ""))
+    if not account or not token:
+        raise RuntimeError("Cloudflare QA backup is not configured")
+    url = (
+        "https://api.cloudflare.com/client/v4/accounts/"
+        f"{account}/ai/run/{V2_QA_BACKUP_MODEL}"
+    )
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
+    payload: dict[str, Any] = {"messages": messages}
+    response = requests.post(
+        url, headers=headers, json=payload, timeout=config.llm_timeout
+    )
+    status = _v2_status(response)
+    if status >= 400:
+        raise RuntimeError(f"Cloudflare QA backup returned HTTP {status}")
+    return _extract_json(_v2_response_text(response.json(), "cloudflare"))
+
+
+V2_WRITER_SYSTEM_PROMPT = """You are the V2 cinematic-story writer for Klipr.
+
+Write ONE self-contained cinematic micro-story in natural, spoken bolchal North Indian Hindi, written entirely in Devanagari script. It runs about 35 seconds when spoken: exactly 72–84 spoken words across exactly 6 shots.
+
+NON-NEGOTIABLE STORY RULES:
+- The first 3 seconds must be a strong VISUAL CONTRADICTION hook: two things that cannot both be true, seen in one frame. Never open with "क्या आप जानते हैं" and never open with "दोस्तों". No warm-up, no rhetorical question, no "इस वीडियो में".
+- Drop a fresh visual clue every 2–4 seconds. Move in a straight line: concrete problem → discovery → memorable payoff. The last shot must answer the opening contradiction; never leave the hook unanswered.
+- Write the way people actually talk in North India (bolchal). Simple, direct, speakable Devanagari Hindi only. No romanized Hindi, no English narration, no invented idioms or gibberish.
+- Every factual beat must cite approved claim IDs from the supplied fact packet in that scene's "claim_ids" field. Use only those IDs.
+- ZERO invented numbers, percentages, multipliers, dates or quotes. Only quantities from the fact packet's allowed_quantities may appear, in digits or Hindi words. Never attribute a quote that is not in the fact packet.
+- One filmable illustration prompt per shot in "visual_prompt": real people, real places, real light, one clear action. No charts, no graphs, no dashboards, no UI, no text, no cards, no logos, no watermarks, no captions, no infographics.
+
+Return STRICT JSON with exactly this shape:
+{
+  "title": "short punchy Devanagari Hindi title ending with #Shorts",
+  "description": "one Devanagari Hindi sentence plus three English hashtags",
+  "tags": ["8 to 12 lowercase English tags"],
+  "script": "the full 72–84 word Devanagari Hindi narration",
+  "scenes": [
+    {
+      "text": "Devanagari Hindi spoken lines for this shot",
+      "claim_ids": ["approved claim id from the fact packet"],
+      "visual_prompt": "one filmable cinematic English illustration description, no text or graphics",
+      "motion": "punch_in",
+      "sfx_cue": "boom"
+    }
+  ]
+}
+
+"motion" must be exactly one of: punch_in | detail_crop | pull_out | reveal.
+"sfx_cue" must be exactly one of: boom | whoosh | pulse | riser | chime.
+Exactly six scenes. The six scene texts joined must equal the script."""
+
+V2_QA_SYSTEM_PROMPT = """You are Klipr's strict independent V2 QA reviewer. You did not write this script. Judge it coldly against the supplied fact packet and return STRICT JSON only.
+
+Score each dimension within its cap:
+- hook: 0–15. A visual contradiction in the first 3 seconds, not a generic opener.
+- incident: 0–15. A concrete problem with real stakes, not vague motivation.
+- factual_grounding: 0–25. Every factual beat cites an approved claim id; no invented numbers, percentages, multipliers, dates or quotes. Give 25 only when grounding is flawless.
+- spoken_hindi_grammar: 0–20. Natural spoken bolchal North Indian Hindi in Devanagari, correct gender/plural agreement, no romanization or gibberish.
+- visual_potential: 0–10. Six filmable shots; no charts, cards, text, UI, graphs, dashboards, logos or watermarks.
+- payoff: 0–15. The final beat answers the opening hook with a memorable, earned turn.
+
+Return STRICT JSON:
+{
+  "hook": 0,
+  "incident": 0,
+  "factual_grounding": 0,
+  "spoken_hindi_grammar": 0,
+  "visual_potential": 0,
+  "payoff": 0,
+  "reason": "one short sentence naming the biggest flaw or strength",
+  "hard_failures": ["list any unsupported facts, broken gender agreement, gibberish, generic motivation, or unanswered hook; empty only if none"]
+}
+
+A perfect review totals 100. Be conservative: 25/25 grounding is reserved for a script with zero unsupported quantities and zero uncited factual beats."""
+
+
+def _v2_fact_text(fact_packet: dict[str, Any]) -> str:
+    """Render the approved claims and quantities for the writer/QA prompts."""
+    if not isinstance(fact_packet, dict):
+        return "(no fact packet supplied)"
+    claims = (
+        fact_packet.get("claims")
+        or fact_packet.get("approved_claims")
+        or fact_packet.get("facts")
+        or []
+    )
+    lines: list[str] = []
+    if isinstance(claims, list):
+        for item in claims[:20]:
+            if isinstance(item, dict):
+                cid = item.get("fact_id") or item.get("id") or item.get("claim_id") or item.get("cid") or "?"
+                text = item.get("text") or item.get("claim") or item.get("statement") or ""
+                lines.append(f"- {cid}: {str(text)[:300]}")
+            else:
+                lines.append(f"- {str(item)[:300]}")
+    elif isinstance(claims, dict):
+        for cid, item in list(claims.items())[:20]:
+            text = item.get("text") if isinstance(item, dict) else item
+            lines.append(f"- {cid}: {str(text)[:300]}")
+    quantities = list(fact_packet.get("allowed_quantities") or [])
+    for fact in fact_packet.get("facts") or []:
+        if isinstance(fact, dict):
+            quantities.extend(fact.get("allowed_quantities") or [])
+    if isinstance(quantities, (list, tuple)):
+        allowed = ", ".join(str(q) for q in quantities[:40])
+    else:
+        allowed = str(quantities)[:300]
+    return (
+        f"STORY KIND: {fact_packet.get('kind', 'documented')}. If folklore, explicitly say लोककथा or कहानी में; never present it as documented history.\nAPPROVED CLAIM IDS AND TEXT:\n"
+        + ("\n".join(lines) if lines else "(none)")
+        + "\nALLOWED QUANTITIES (digits or Hindi words): "
+        + (allowed or "(none)")
+    )
+
+
+def _v2_writer_prompt(
+    idea: dict[str, Any],
+    fact_packet: dict[str, Any],
+    niche: str,
+    brain_context: dict[str, Any] | None,
+    feedback: str | None,
+) -> str:
+    context = brain_context or {}
+    hooks = _format_hooks(context)
+    avoid = _format_topics(context)
+    prompt = (
+        "SOURCE IDEA\n"
+        f"Title: {truncate(str(idea.get('title') or ''), 300)}\n"
+        f"Niche: {niche}\n"
+        f"Transcript: {truncate(str(idea.get('transcript') or idea.get('summary') or '(none)'), 2600)}\n\n"
+        f"{_v2_fact_text(fact_packet)}\n\n"
+        f"WINNING HOOK PATTERNS (study, do not copy):\n{hooks}\n\n"
+        f"AVOID THESE ANGLES:\n{avoid}\n\n"
+        "Write the approved six-shot V2 package now. Return JSON only."
+    )
+    if feedback:
+        prompt += (
+            "\n\nREWRITE REQUIRED — strict QA rejected the previous draft: "
+            f"{truncate(str(feedback), 500)}\n"
+            "Fix exactly that problem, keep the same idea, and return the full "
+            "corrected JSON only."
+        )
+    return prompt
+
+
+def _v2_normalize(
+    data: dict[str, Any], idea: dict[str, Any], fact_packet: dict[str, Any]
+) -> dict[str, Any]:
+    """Shape writer JSON into the V2 renderer contract, without fallbacks."""
+    if not isinstance(data, dict):
+        raise ValueError("V2 writer did not return a JSON object")
+    raw_scenes = data.get("scenes")
+    if not isinstance(raw_scenes, list):
+        raise ValueError("V2 writer returned no scenes")
+    scenes: list[dict[str, Any]] = []
+    for raw in raw_scenes:
+        if not isinstance(raw, dict):
+            scenes.append({})
+            continue
+        scenes.append(
+            {
+                "text": " ".join(str(raw.get("text") or "").split()),
+                "claim_ids": _v2_scene_claim_ids(raw),
+                "visual_prompt": " ".join(
+                    str(raw.get("visual_prompt") or raw.get("image_prompt") or "").split()
+                ),
+                "motion": str(raw.get("motion") or "").strip().lower(),
+                "sfx_cue": str(raw.get("sfx_cue") or "").strip().lower(),
+            }
+        )
+    script = " ".join(str(data.get("script") or "").split())
+    if not script:
+        script = " ".join(str(scene.get("text") or "") for scene in scenes).strip()
+    tags_raw = data.get("tags") or []
+    if isinstance(tags_raw, str):
+        tags_raw = re.split(r"[,;]", tags_raw)
+    tags = [
+        re.sub(r"[^a-zA-Z0-9 ]", "", str(tag)).strip().lower()
+        for tag in tags_raw
+        if str(tag).strip()
+    ]
+    tags = [tag for tag in tags if tag][:12]
+    return {
+        "title": " ".join(
+            str(data.get("title") or idea.get("title") or "V2 Cinematic Short").split()
+        ),
+        "description": " ".join(str(data.get("description") or "").split()),
+        "tags": tags,
+        "script": script,
+        "scenes": scenes,
+        "video_mode": "cinematic_story",
+        "angle": "V2 Cinematic Story",
+        "fact_packet": fact_packet,
+        "fallback": False,
+    }
+
+
+# Hindi number words (digits and words are both checked against the packet).
+_V2_NUM_WORDS: dict[str, float] = dict(_HI_NUM_WORDS)
+_V2_NUM_WORDS.update(
+    {
+        "एक": 1, "दो": 2, "तीन": 3, "चार": 4, "पांच": 5, "पाँच": 5,
+        "छह": 6, "छः": 6, "सात": 7, "आठ": 8, "नौ": 9, "दस": 10,
+        "ग्यारह": 11, "बारह": 12, "तेरह": 13, "चौदह": 14, "पंद्रह": 15,
+        "पन्द्रह": 15, "सोलह": 16, "सत्रह": 17, "अठारह": 18, "उन्नीस": 19,
+        "बीस": 20, "इक्कीस": 21, "बाईस": 22, "तेईस": 23, "चौबीस": 24,
+        "पच्चीस": 25, "छब्बीस": 26, "सत्ताईस": 27, "अट्ठाईस": 28,
+        "उनतीस": 29, "तीस": 30, "इकतीस": 31, "बत्तीस": 32, "तींतीस": 33,
+        "चौंतीस": 34, "पैंतीस": 35, "छतीस": 36, "सैंतीस": 37, "अड़तीस": 38,
+        "उनतालीस": 39, "चालीस": 40, "इकतालीस": 41, "बयालीस": 42,
+        "तेतालीस": 43, "चौतालीस": 44, "पैंतालीस": 45, "छियालीस": 46,
+        "सत्तालीस": 47, "अड़तालीस": 48, "उनचास": 49, "पचास": 50,
+        "इक्यावन": 51, "बावन": 52, "त्रिपन": 53, "तिरेपन": 53, "चौवन": 54,
+        "पचपन": 55, "छप्पन": 56, "सत्तावन": 57, "अठावन": 58, "उनसठ": 59,
+        "साठ": 60, "इकसठ": 61, "बासठ": 62, "तिरसठ": 63, "चौंसठ": 64,
+        "पैंसठ": 65, "छियासठ": 66, "सड़सठ": 67, "अड़सठ": 68, "उनतत्तर": 69,
+        "सत्तर": 70, "इकहत्तर": 71, "बहत्तर": 72, "तिहत्तर": 73,
+        "चौहत्तर": 74, "पचहत्तर": 75, "छिहत्तर": 76, "सत्तहत्तर": 77,
+        "अठहत्तर": 78, "उनासी": 79, "अस्सी": 80, "इक्यासी": 81,
+        "बयासी": 82, "तिरासी": 83, "चौरासी": 84, "पचासी": 85,
+        "छियासी": 86, "सत्तासी": 87, "अठासी": 88, "उननब्बे": 89,
+        "नब्बे": 90, "इक्यानबे": 91, "बानबे": 92, "तिरानबे": 93,
+        "चौरानबे": 94, "पचानबे": 95, "छियानबे": 96, "सत्तानबे": 97,
+        "अठानबे": 98, "निन्यानबे": 99, "सौ": 100, "आधा": 0.5,
+        "डेढ़": 1.5, "ढाई": 2.5,
+    }
+)
+_V2_NUM_SCALES = {
+    "सौ": 100, "हजार": 1000, "हज़ार": 1000, "लाख": 100000,
+    "करोड़": 10000000, "कोटी": 10000000,
+}
+_V2_NUM_UNITS = {
+    "%": "%", "प्रतिशत": "%", "प्रतिशतों": "%", "फीसदी": "%", "फीसद": "%",
+    "percent": "%", "percentage": "%", "x": "x", "एक्स": "x",
+    "गुना": "x", "गुणा": "x", "k": "k", "m": "m",
+}
+_V2_UNIT_TOKENS = {
+    "प्रतिशत": "%", "प्रतिशतों": "%", "फीसदी": "%", "फीसद": "%",
+    "percent": "%", "percentage": "%", "गुना": "x", "गुणा": "x", "x": "x",
+}
+_V2_QUANTITY_TOKEN_RE = re.compile(r"[A-Za-z\u0900-\u097F]+")
+_V2_DIGIT_QUANTITY_RE = re.compile(
+    r"\d+(?:\.\d+)?\s*(?:%|प्रतिशत|फीसदी|फीसद|[xX]|गुना|गुणा|[kKmM])?"
+)
+
+
+def _v2_parse_quantity(raw: Any) -> tuple[float, str] | None:
+    """Parse a digit or Hindi-word quantity into ``(value, unit)``."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        return float(raw), ""
+    text = str(raw).strip().translate(_DEVANAGARI_DIGITS).replace(",", "")
+    if not text:
+        return None
+    match = re.search(
+        r"(\d+(?:\.\d+)?)\s*(%|प्रतिशत|फीसदी|फीसद|[xX]|गुना|गुणा|[kKmM]|हज़ार|हजार|लाख|करोड़)?",
+        text,
+    )
+    if match:
+        value = float(match.group(1))
+        marker = (match.group(2) or "").lower()
+        if marker in {"हज़ार", "हजार", "k"}:
+            return value * 1000, ""
+        if marker in {"लाख", "m"}:
+            return value * 100000, ""
+        if marker == "करोड़":
+            return value * 10000000, ""
+        return value, _V2_NUM_UNITS.get(marker, "")
+    tokens = _V2_QUANTITY_TOKEN_RE.findall(text.lower())
+    total = 0.0
+    current = 0.0
+    found = False
+    unit = ""
+    for token in tokens:
+        if token in _V2_UNIT_TOKENS:
+            unit = _V2_UNIT_TOKENS[token]
+            continue
+        if token in _V2_NUM_SCALES:
+            current = (current or 1.0) * _V2_NUM_SCALES[token]
+            total += current
+            current = 0.0
+            found = True
+            continue
+        if token in _V2_NUM_WORDS:
+            current += float(_V2_NUM_WORDS[token])
+            found = True
+    total += current
+    return (total, unit) if found else None
+
+
+def _v2_extract_quantities(text: str) -> list[tuple[float, str]]:
+    """Find every quantity spoken in a Hindi script (digits and words)."""
+    normalized = str(text or "").translate(_DEVANAGARI_DIGITS)
+    found: list[tuple[float, str]] = []
+    for match in _V2_DIGIT_QUANTITY_RE.finditer(normalized):
+        parsed = _v2_parse_quantity(match.group(0))
+        if parsed:
+            found.append(parsed)
+    group: list[str] = []
+    for token in _V2_QUANTITY_TOKEN_RE.findall(normalized):
+        word = token.lower()
+        quantity_word = (
+            word in _V2_NUM_WORDS
+            or word in _V2_NUM_SCALES
+            or word in _V2_UNIT_TOKENS
+        )
+        if quantity_word:
+            group.append(word)
+            continue
+        if group:
+            parsed = _v2_parse_quantity(" ".join(group))
+            if parsed:
+                found.append(parsed)
+            group = []
+    if group:
+        parsed = _v2_parse_quantity(" ".join(group))
+        if parsed:
+            found.append(parsed)
+    unique: list[tuple[float, str]] = []
+    for quantity in found:
+        if quantity not in unique:
+            unique.append(quantity)
+    return unique
+
+
+def _v2_allowed_quantities(fact_packet: dict[str, Any]) -> tuple[set[float], set[tuple[float, str]]]:
+    raw = fact_packet.get("allowed_quantities") or [] if isinstance(fact_packet, dict) else []
+    if isinstance(raw, dict):
+        raw = list(raw.keys())
+    elif not isinstance(raw, (list, tuple, set)):
+        raw = [raw]
+    raw = list(raw)
+    for fact in fact_packet.get("facts") or []:
+        if isinstance(fact, dict):
+            raw.extend(fact.get("allowed_quantities") or [])
+    values: set[float] = set()
+    pairs: set[tuple[float, str]] = set()
+    for item in raw:
+        if isinstance(item, dict):
+            item = item.get("value") or item.get("quantity") or item.get("text")
+        parsed = _v2_parse_quantity(item)
+        if parsed:
+            values.add(parsed[0])
+            pairs.add(parsed)
+    return values, pairs
+
+
+def _v2_quantity_unsupported(
+    quantity: tuple[float, str], allowed: tuple[set[float], set[tuple[float, str]]]
+) -> bool:
+    values, pairs = allowed
+    value, unit = quantity
+    if (value, unit) in pairs or (not unit and value in values):
+        return False
+    # Small unitless numerals ("एक आदमी") are discourse, not factual claims.
+    if unit == "" and value == 1:
+        return False
+    return True
+
+
+def _v2_claim_id_set(fact_packet: dict[str, Any]) -> set[str]:
+    approved: set[str] = set()
+
+    def add(value: Any) -> None:
+        if isinstance(value, str) and value.strip():
+            approved.add(value.strip())
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            approved.add(str(value))
+
+    if not isinstance(fact_packet, dict):
+        return approved
+    for key in ("claim_ids", "approved_claim_ids"):
+        value = fact_packet.get(key)
+        if isinstance(value, dict):
+            for name in value:
+                add(name)
+        elif isinstance(value, (list, tuple, set)):
+            for item in value:
+                add(item)
+        else:
+            add(value)
+    for key in ("claims", "approved_claims", "facts", "approved_facts", "sources", "evidence"):
+        value = fact_packet.get(key)
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                if isinstance(item, dict):
+                    for name in ("fact_id", "id", "claim_id", "cid", "key"):
+                        add(item.get(name))
+                else:
+                    add(item)
+        elif isinstance(value, dict):
+            for name, item in value.items():
+                add(name)
+                if isinstance(item, dict):
+                    for field in ("id", "claim_id", "cid"):
+                        add(item.get(field))
+    return approved
+
+
+def _v2_scene_claim_ids(scene: dict[str, Any]) -> list[str]:
+    raw = scene.get("claim_ids")
+    if isinstance(raw, str):
+        return [part.strip() for part in re.split(r"[,;|]", raw) if part.strip()]
+    result: list[str] = []
+    if isinstance(raw, (list, tuple, set)):
+        for item in raw:
+            if isinstance(item, dict):
+                item = item.get("id") or item.get("claim_id") or item.get("cid")
+            if item is not None and str(item).strip():
+                result.append(str(item).strip())
+    elif raw is not None and str(raw).strip():
+        result.append(str(raw).strip())
+    return result
+
+
+_V2_VISUAL_MOTIONS = {"punch_in", "detail_crop", "pull_out", "reveal"}
+_V2_VISUAL_SFX = {"boom", "whoosh", "pulse", "riser", "chime"}
+_V2_FORBIDDEN_VISUAL_TERMS = (
+    "chart", "charts", "graph", "graphs", "dashboard", "ui", "text", "caption",
+    "subtitle", "card", "cards", "logo", "logos", "watermark", "watermarks",
+    "infographic", "typography", "interface", "button", "slide", "banner",
+    "label", "labels", "stat", "stats", "metric", "metrics",
+)
+_V2_GENERIC_MOTIVATION = (
+    "हार मत मानो", "कभी हार नहीं मान", "सपने सच होते हैं", "सपने देखो",
+    "मेहनत का फल", "मेहनत से सब कुछ", "प्रेरणा", "प्रेरित", "जीवन का सबक",
+    "आज ही शुरू करो", "never give up", "follow your dreams",
+    "believe in yourself", "hard work pays", "motivation", "inspirational",
+)
+_V2_GIBBERISH_TOKENS = ("immer", "asdf", "qwerty", "lorem", "ipsum", "xyz")
+_V2_GENDER_MISMATCHES: tuple[tuple[str, str], ...] = (
+    (r"(?:राजा|लड़का|बेटा|आदमी|पुरुष|शेर)[^।!?]{0,40}\bथी\b", "masculine subject with feminine verb"),
+    (r"(?:रानी|लड़की|बेटी|स्त्री|बकरी)[^।!?]{0,40}\bथा\b", "feminine subject with masculine verb"),
+)
+_V2_HOOK_RESOLUTION = (
+    "क्योंकि", "इसलिए", "सच", "पता चला", "मिला", "निकला", "वजह", "जवाब",
+    "कारण", "समझ", "खुला", "बाहर", "because", "reason", "answer", "truth",
+)
+
+
+def v2_hard_failures(package: dict[str, Any], fact_packet: dict[str, Any]) -> list[str]:
+    """Deterministic V2 rejections. An empty list means no hard failure."""
+    failures: list[str] = []
+
+    def fail(message: str) -> None:
+        if message not in failures:
+            failures.append(message)
+
+    if not isinstance(package, dict):
+        return ["package is not a JSON object"]
+    scenes = package.get("scenes")
+    if not isinstance(scenes, list):
+        scenes = []
+        fail("scenes must be a list of exactly 6 shots")
+    if len(scenes) != 6:
+        fail(f"scene count {len(scenes)} is not exactly 6")
+
+    scene_texts = [
+        " ".join(str(scene.get("text") or "").split())
+        for scene in scenes
+        if isinstance(scene, dict)
+    ]
+    script = " ".join(str(package.get("script") or "").split())
+    if not script:
+        script = " ".join(scene_texts).strip()
+    if script != " ".join(scene_texts).strip():
+        fail("script does not match the six scene texts")
+    if package.get("fallback"):
+        fail("fallback scripts are prohibited")
+    dev_words = [word for word in script.split() if _DEVANAGARI_RE.search(word)]
+    if not (72 <= len(dev_words) <= 84):
+        fail(f"spoken Devanagari word count {len(dev_words)} is outside 72-84")
+
+    approved = _v2_claim_id_set(fact_packet)
+    cited_any = False
+    for index, scene in enumerate(scenes):
+        if not isinstance(scene, dict):
+            fail(f"scene {index + 1} is not an object")
+            continue
+        for field in ("text", "claim_ids", "visual_prompt", "motion", "sfx_cue"):
+            if field not in scene:
+                fail(f"scene {index + 1} is missing {field}")
+        ids = _v2_scene_claim_ids(scene)
+        if not ids:
+            fail(f"scene {index + 1} has no approved claim ids")
+        if ids:
+            cited_any = True
+        for claim_id in ids:
+            if claim_id not in approved:
+                fail(f"scene {index + 1} cites unapproved claim id {claim_id}")
+        motion = str(scene.get("motion") or "").strip().lower()
+        if motion not in _V2_VISUAL_MOTIONS:
+            fail(f"scene {index + 1} has invalid motion {motion or '(empty)'}")
+        cue = str(scene.get("sfx_cue") or "").strip().lower()
+        if cue not in _V2_VISUAL_SFX:
+            fail(f"scene {index + 1} has invalid sfx_cue {cue or '(empty)'}")
+        visual = str(scene.get("visual_prompt") or "")
+        visual = re.sub(r"\b(?:no|without)\s+(?:text|charts?|graphs?|cards?|ui|logos?|watermarks?|captions?|subtitles?)\b", "", visual, flags=re.I)
+        for term in _V2_FORBIDDEN_VISUAL_TERMS:
+            if re.search(rf"\b{re.escape(term)}\b", visual, flags=re.I):
+                fail(f"scene {index + 1} visual_prompt requests forbidden {term!r}")
+                break
+    if not cited_any:
+        fail("no approved claim id is cited by any scene")
+
+    allowed = _v2_allowed_quantities(fact_packet)
+    for text in [script, *scene_texts]:
+        for quantity in _v2_extract_quantities(text):
+            if _v2_quantity_unsupported(quantity, allowed):
+                fail(f"unsupported quantity {quantity[0]:g}{quantity[1]}")
+
+    full_text = " ".join(scene_texts) or script
+    if re.search(r"[A-Za-z]", full_text):
+        fail("spoken text contains Latin/romanized words")
+    for token in _V2_GIBBERISH_TOKENS:
+        if re.search(rf"\b{re.escape(token)}\b", full_text, flags=re.I):
+            fail(f"gibberish token {token!r} in spoken text")
+    if re.search(r"\b(\S+)\s+\1\s+\1\b", full_text, flags=re.I):
+        fail("repeated-word gibberish in spoken text")
+    for pattern, label in _V2_GENDER_MISMATCHES:
+        if re.search(pattern, full_text):
+            fail(f"broken gender agreement: {label}")
+    for phrase in _V2_GENERIC_MOTIVATION:
+        if phrase in full_text.lower():
+            fail(f"generic motivation phrase {phrase!r}")
+
+    hook = scene_texts[0] if scene_texts else ""
+    if "क्या आप जानते हैं" in hook or "दोस्तों" in hook:
+        fail("hook uses a banned generic opener")
+    payoff = " ".join(scene_texts[-2:]) if len(scene_texts) >= 2 else full_text
+    if "?" in hook or "?" in script.split("।")[0]:
+        if not any(marker in payoff for marker in _V2_HOOK_RESOLUTION):
+            fail("hook is never answered by the payoff")
+    if scene_texts and scene_texts[-1].strip().endswith("?"):
+        fail("final shot ends on an unanswered question")
+    return failures
+
+
+def _validate_v2_package(package: dict[str, Any], fact_packet: dict[str, Any]) -> dict[str, Any]:
+    problems = v2_hard_failures(package, fact_packet)
+    if problems:
+        raise ValueError("Invalid V2 package: " + "; ".join(problems))
+    return package
+
+
+def generate_v2_package(
+    idea: dict[str, Any],
+    fact_packet: dict[str, Any],
+    niche: str = "general",
+    config: Config = CFG,
+    brain_context: dict[str, Any] | None = None,
+    feedback: str | None = None,
+) -> dict[str, Any]:
+    """Write a grounded V2 cinematic script. No template writer is ever used."""
+    idea = idea if isinstance(idea, dict) else {}
+    fact_packet = fact_packet if isinstance(fact_packet, dict) else {}
+    prompt = _v2_writer_prompt(idea, fact_packet, niche or "general", brain_context, feedback)
+    data: dict[str, Any] | None = None
+    writer_model = ""
+    failures: list[str] = []
+
+    if _clean_value(getattr(config, "gemini_api_key", "")):
+        try:
+            data = _gemini_native_json(V2_WRITER_SYSTEM_PROMPT, prompt, config)
+            writer_model = V2_WRITER_MODEL
+        except Exception as exc:
+            failures.append(f"Gemini writer failed: {exc}")
+            log.warning("V2 Gemini writer failed (%s) — trying approved Groq writer", exc)
+    else:
+        failures.append("Gemini writer unavailable (no key)")
+
+    if data is None:
+        if not _clean_value(getattr(config, "groq_api_key", "")):
+            raise RuntimeError(
+                "V2 writer unavailable: no approved script writer configured — "
+                + " | ".join(failures)
+            )
+        try:
+            data = _groq_v2_chat(
+                [
+                    {"role": "system", "content": V2_WRITER_SYSTEM_PROMPT},
+                    {"role": "user", "content": prompt},
+                ],
+                config,
+                model=V2_REVIEWER_MODEL,
+                temperature=0.4,
+                max_tokens=2400,
+            )
+            writer_model = V2_REVIEWER_MODEL
+        except Exception as exc:
+            raise RuntimeError(
+                f"V2 writer unavailable: Gemini and approved Groq writer both failed ({exc})"
+            ) from exc
+
+    package = _v2_normalize(data, idea, fact_packet)
+    package["writer_model"] = writer_model
+    return _validate_v2_package(package, fact_packet)
+
+
+def _v2_qa_pending() -> dict[str, Any]:
+    return {
+        "status": "qa_pending",
+        "passed": False,
+        "score": 0,
+        "breakdown": {},
+        "grounding": 0,
+        "reviewer_model": "",
+        "qa_mode": "pending",
+        "reason": "approved QA reviewers unavailable",
+        "source": "pending",
+    }
+
+
+def _v2_score_breakdown(data: dict[str, Any]) -> dict[str, int]:
+    scores = data.get("scores") if isinstance(data.get("scores"), dict) else data
+    spec: tuple[tuple[str, tuple[str, ...], int], ...] = (
+        ("hook", ("hook", "hook_strength", "hook_score"), 15),
+        ("incident", ("incident", "incident_stakes", "stakes"), 15),
+        ("factual_grounding", ("factual_grounding", "grounding", "factual"), 25),
+        ("spoken_hindi_grammar", ("spoken_hindi_grammar", "grammar", "hindi_grammar"), 20),
+        ("visual_potential", ("visual_potential", "visual", "visuals"), 10),
+        ("payoff", ("payoff", "payoff_strength"), 15),
+    )
+    breakdown: dict[str, int] = {}
+    for key, aliases, cap in spec:
+        value = 0
+        for alias in aliases:
+            if alias in scores:
+                try:
+                    value = int(round(float(scores[alias])))
+                except (TypeError, ValueError):
+                    value = 0
+                break
+        breakdown[key] = int(clamp(value, 0, cap))
+    return breakdown
+
+
+def _v2_qa_prompt(package: dict[str, Any], fact_packet: dict[str, Any]) -> str:
+    script = str(package.get("script") or "") if isinstance(package, dict) else ""
+    scenes = package.get("scenes") if isinstance(package, dict) else None
+    visuals = (
+        "\n".join(
+            f"- {str(scene.get('text') or '')} [claims: "
+            f"{', '.join(_v2_scene_claim_ids(scene)) or 'none'}] "
+            f"[visual: {str(scene.get('visual_prompt') or '')}]"
+            for scene in scenes
+            if isinstance(scene, dict)
+        )
+        if isinstance(scenes, list)
+        else "(no scenes)"
+    )
+    return (
+        "V2 PACKAGE UNDER REVIEW\n"
+        f"Title: {truncate(str(package.get('title') or ''), 200) if isinstance(package, dict) else ''}\n"
+        f"Script: {truncate(script, 2600)}\n\n"
+        f"SHOTS\n{visuals}\n\n"
+        f"{_v2_fact_text(fact_packet)}\n\n"
+        "Return only the strict six-dimension JSON schema. Do not call any other tool "
+        "and do not write a new script."
+    )
+
+
+def score_v2_quality(
+    package: dict[str, Any], fact_packet: dict[str, Any], config: Config = CFG
+) -> dict[str, Any]:
+    """Independent V2 QA. No heuristic scorer and no legacy score_quality fallback."""
+    hard = v2_hard_failures(package, fact_packet)
+    messages = [
+        {"role": "system", "content": V2_QA_SYSTEM_PROMPT},
+        {"role": "user", "content": _v2_qa_prompt(package, fact_packet)},
+    ]
+    data: dict[str, Any] | None = None
+    reviewer_model = ""
+    qa_mode = ""
+
+    if _clean_value(getattr(config, "groq_api_key", "")):
+        try:
+            data = _groq_v2_chat(
+                messages, config, model=V2_REVIEWER_MODEL,
+                temperature=0.0, max_tokens=900,
+                schema={"type": "object", "additionalProperties": False,
+                    "properties": {**{key: {"type": "integer"} for key in (
+                        "hook", "incident", "factual_grounding", "spoken_hindi_grammar",
+                        "visual_potential", "payoff")}, "reason": {"type": "string"},
+                        "hard_failures": {"type": "array", "items": {"type": "string"}}},
+                    "required": ["hook", "incident", "factual_grounding", "spoken_hindi_grammar",
+                                 "visual_potential", "payoff", "reason", "hard_failures"]},
+            )
+            reviewer_model = V2_REVIEWER_MODEL
+            qa_mode = "groq"
+        except _GroqUnavailable as exc:
+            log.warning("V2 Groq QA unavailable (%s) — trying approved Cloudflare backup", exc)
+        except Exception as exc:
+            log.warning("V2 Groq QA failed (%s) — QA cannot be completed", exc)
+            return _v2_qa_pending()
+    else:
+        # The backup is allowed only after an actual Groq 429/503, not when
+        # Groq was never configured in the first place.
+        return _v2_qa_pending()
+
+    if data is None:
+        try:
+            data = _cloudflare_v2_chat(messages, config)
+            reviewer_model = V2_QA_BACKUP_MODEL
+            qa_mode = "cloudflare_backup"
+        except Exception as exc:
+            log.warning("V2 Cloudflare QA backup failed (%s)", exc)
+            return _v2_qa_pending()
+
+    if not isinstance(data.get("hard_failures"), list):
+        return _v2_qa_pending()
+    hard.extend(str(item) for item in data["hard_failures"] if item)
+    breakdown = _v2_score_breakdown(data)
+    total = int(sum(breakdown.values()))
+    grounding = int(breakdown["factual_grounding"])
+    passed = total >= 85 and grounding == 25 and not hard
+    reason = " ".join(str(data.get("reason") or data.get("feedback") or "").split())
+    reason = reason or "Independent QA review completed"
+    if hard:
+        reason += " Hard failures: " + "; ".join(hard)
+    if total < 85:
+        reason += f" Total {total}/100 is below the 85 gate."
+    if grounding != 25:
+        reason += f" Factual grounding {grounding}/25 must be 25/25."
+    result = {
+        "status": "passed" if passed else "failed",
+        "passed": passed,
+        "score": total,
+        "breakdown": breakdown,
+        "grounding": grounding,
+        "reviewer_model": reviewer_model,
+        "qa_mode": qa_mode,
+        "reason": truncate(reason, 600),
+        "source": "llm",
+    }
+    log.info("V2 QA %s %s/100 (grounding %s/25, mode %s)", result["status"], total, grounding, qa_mode)
+    return result

@@ -13,7 +13,6 @@ from llm import llm_endpoints
 DEAD_MODELS = {
     "llama-3.3-70b-versatile",
     "llama-3.1-8b-instant",
-    "gemini-3.5-flash-lite",
 }
 
 
@@ -29,10 +28,10 @@ class LLMModelTests(unittest.TestCase):
             groq_models=("llama-3.1-8b-instant",),
         )
         models = [endpoint.model for endpoint in llm_endpoints(cfg) if endpoint.label == "groq"]
-        self.assertEqual(models[:2], ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"])
+        self.assertEqual(models[:2], ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"])
         self.assertFalse(DEAD_MODELS.intersection(models))
 
-    def test_gemini_replaces_retired_flash_lite(self):
+    def test_gemini_keeps_current_flash_lite(self):
         cfg = replace(
             CFG,
             llm_base_url="",
@@ -43,7 +42,7 @@ class LLMModelTests(unittest.TestCase):
             gemini_models=(),
         )
         models = [endpoint.model for endpoint in llm_endpoints(cfg) if endpoint.label == "gemini"]
-        self.assertEqual(models[0], "gemini-2.5-flash")
+        self.assertIn("gemini-3.5-flash-lite", models)
         self.assertFalse(DEAD_MODELS.intersection(models))
 
     def test_primary_dead_model_is_sanitized(self):

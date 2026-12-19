@@ -34,10 +34,19 @@ from urllib.parse import urlparse
 from animator import scene_durations
 from brain import Brain, infer_niche, topic_hash
 from captions import align_words
+from cloud_scout import retrieve_fact_packet
 from config import CFG, Config
 from controller import QAController
 from db import Database, next_posting_slot
-from llm import generate_package, score_quality
+from llm import (
+    V2_REVIEWER_MODEL,
+    V2_WRITER_MODEL,
+    generate_package,
+    generate_v2_package,
+    score_quality,
+    score_v2_quality,
+    v2_hard_failures,
+)
 from media import (
     bytes_to_mb,
     download_binary,
@@ -50,6 +59,9 @@ from render import render_video
 from utils import setup_logging, truncate, utc_now
 from web_renderer import render_web_story
 from studio_jobs import progress
+from v2_audio import align_words_v2, build_audio_mix, synthesize_v2_voice
+from v2_renderer import render_v2_video
+from v2_visuals import generate_scene_images
 
 log = logging.getLogger("klipr.producer")
 
@@ -145,6 +157,95 @@ def _word_timings(
     return transcribe_words(audio_path, boundaries, config)
 
 
+def _v2_fact_packet(idea: dict[str, Any]) -> dict[str, Any]:
+    """Return an approved fact packet, fetching the source text if necessary."""
+    metadata = idea.get("metadata") if isinstance(idea.get("metadata"), dict) else {}
+    packet = (
+        metadata.get("fact_packet")
+        or idea.get("fact_packet")
+        or {}
+    )
+    if not isinstance(packet, dict):
+        packet = {}
+    if not packet.get("facts") or not packet.get("source_excerpt"):
+        packet = retrieve_fact_packet({**idea, **metadata,
+            "source_url": metadata.get("source_url") or packet.get("source_url") or idea.get("source_url")})
+    if not isinstance(packet, dict) or not packet.get("facts") or not packet.get("source_excerpt"):
+        raise RuntimeError("V2 requires a retrieved fact packet before scriptwriting")
+    if not packet.get("source_urls"):
+        sources = [
+            fact.get("source_url")
+            for fact in packet.get("facts", [])
+            if isinstance(fact, dict) and fact.get("source_url")
+        ]
+        packet["source_urls"] = list(dict.fromkeys(sources))
+    return packet
+
+
+def _v2_metadata(
+    idea: dict[str, Any],
+    package: dict[str, Any],
+    fact_packet: dict[str, Any],
+    qa: dict[str, Any],
+    voice: dict[str, Any],
+    visuals_summary: str,
+    render_stats: dict[str, Any],
+) -> dict[str, Any]:
+    """Build the provenance block persisted on drafts and controller logs."""
+    facts: list[dict[str, Any]] = []
+    for fact in fact_packet.get("facts") or []:
+        if not isinstance(fact, dict):
+            continue
+        facts.append({
+            "fact_id": fact.get("fact_id"),
+            "statement": fact.get("statement"),
+            "allowed_quantities": fact.get("allowed_quantities"),
+            "source_url": fact.get("source_url"),
+        })
+    source_urls = fact_packet.get("source_urls") or [
+        fact["source_url"] for fact in facts if fact.get("source_url")
+    ]
+    breakdown = qa.get("breakdown") if isinstance(qa.get("breakdown"), dict) else {}
+    return {
+        "pipeline": "cinematic_story",
+        "writer_model": str(package.get("writer_model") or V2_WRITER_MODEL),
+        "reviewer_model": str(qa.get("reviewer_model") or V2_REVIEWER_MODEL),
+        "qa_mode": str(qa.get("qa_mode") or "strict_independent_review"),
+        "qa_score": int(qa.get("score") or 0),
+        "qa_status": str(qa.get("status") or ""),
+        "qa_breakdown": breakdown,
+        "qa_reason": str(qa.get("reason") or ""),
+        "fact_packet": {
+            "topic": fact_packet.get("topic") or idea.get("title"),
+            "kind": fact_packet.get("kind") or idea.get("kind") or "documented",
+            "source_urls": list(dict.fromkeys([str(url) for url in source_urls])),
+            "retrieved_at": fact_packet.get("retrieved_at"),
+            "facts": facts,
+        },
+        "source_urls": list(dict.fromkeys([str(url) for url in source_urls])),
+        "tts_engine": voice.get("engine"),
+        "tts_model": voice.get("model"),
+        "image_engine": visuals_summary,
+        "clip_count": int(render_stats.get("clips") or 0),
+        "duration_seconds": float(render_stats.get("duration") or 0),
+        "file_size_bytes": int(render_stats.get("size") or 0),
+        "review_required": True,
+        "auto_publish": False,
+    }
+
+
+def _v2_controller_quality(qa: dict[str, Any]) -> dict[str, Any]:
+    """Translate the strict V2 QA verdict into the controller's quality shape."""
+    breakdown = qa.get("breakdown") if isinstance(qa.get("breakdown"), dict) else {}
+    hook = int(breakdown.get("hook") or 0)
+    return {
+        "score": int(qa.get("score") or 0),
+        "hook_strength": min(100, int(round(hook / 15 * 100))) if hook else 0,
+        "reason": str(qa.get("reason") or "strict V2 QA"),
+        "source": f"v2_strict_qa:{qa.get('reviewer_model') or V2_REVIEWER_MODEL}",
+    }
+
+
 class Producer:
     def __init__(self, db: Database | None = None, config: Config = CFG) -> None:
         self.cfg = config
@@ -158,7 +259,235 @@ class Producer:
         rows = self.db.client.table("drafts").select("*").eq("id", draft_id).limit(1).execute().data
         if not rows:
             raise LookupError("Draft not found")
+        from api_server import _is_v2_draft, _is_review_only
+        if _is_v2_draft(rows[0]) or _is_review_only(rows[0]):
+            return {"published": False, "reason": "V2 visual review required"}
         return publish_draft(self.db, rows[0])
+
+    def _skip_v2(self, idea_id: int, reason: str) -> None:
+        """Stop an unsafe V2 idea before any media work starts."""
+        self.db.skip_idea(idea_id, reason)
+        log.warning("V2 idea %s skipped before rendering: %s", idea_id, reason)
+        return None
+
+    def _run_v2(
+        self,
+        idea: dict[str, Any],
+        idea_id: int,
+        niche: str,
+        context: dict[str, Any],
+        workdir: Path,
+    ) -> dict[str, Any] | None:
+        """Cinematic-story pipeline: evidence → writer → hard QA → media → review draft."""
+        progress("scripting", idea_id=idea_id)
+        try:
+            fact_packet = _v2_fact_packet(idea)
+        except Exception as exc:
+            return self._skip_v2(idea_id, f"V2 fact packet unavailable: {exc}")
+
+        package: dict[str, Any] | None = None
+        qa: dict[str, Any] | None = None
+        feedback: str | None = None
+        for attempt in range(2):  # initial write + at most one script repair
+            try:
+                package = generate_v2_package(
+                    idea,
+                    fact_packet,
+                    niche=niche,
+                    config=self.cfg,
+                    brain_context=context,
+                    feedback=feedback,
+                )
+            except Exception as exc:
+                if attempt == 0:
+                    feedback = (
+                        "The previous script failed structural validation. "
+                        f"Rewrite it correctly from the approved facts. ({exc})"
+                    )
+                    continue
+                return self._skip_v2(idea_id, f"V2 writer failed: {exc}")
+
+            try:
+                qa = score_v2_quality(package, fact_packet, self.cfg)
+            except Exception as exc:
+                return self._skip_v2(idea_id, f"V2 reviewer failed: {exc}")
+
+            if str(qa.get("status") or "") == "qa_pending":
+                return self._skip_v2(
+                    idea_id, "qa_pending: approved QA reviewers unavailable; no fallback used"
+                )
+
+            hard = v2_hard_failures(package, fact_packet)
+            score = int(qa.get("score") or 0)
+            grounding = int(qa.get("grounding") or 0)
+            if (
+                bool(qa.get("passed"))
+                and score >= 85
+                and grounding == 25
+                and not hard
+            ):
+                break
+
+            feedback = "; ".join(
+                [
+                    str(qa.get("reason") or "strict V2 QA did not pass"),
+                    *[f"Remove hard failure: {item}" for item in hard],
+                    f"Score {score}/100, grounding {grounding}/25; cite only approved claim_ids.",
+                ]
+            )[:1200]
+            if attempt == 0:
+                log.warning("V2 QA blocked (%s/100) — one script repair", score)
+                continue
+            return self._skip_v2(
+                idea_id,
+                f"V2 QA blocked after one repair: {score}/100, grounding {grounding}/25",
+            )
+
+        assert package is not None and qa is not None
+        script = str(package.get("script") or "").strip()
+        scenes = list(package.get("scenes") or [])
+        if len(scenes) != 6 or len(script.split()) < 72:
+            return self._skip_v2(idea_id, "V2 writer returned an invalid 6-scene package")
+
+        progress("voiceover", idea_id=idea_id)
+        voice = synthesize_v2_voice(script, workdir / "voice.wav", self.cfg)
+        words = align_words_v2(
+            Path(voice["path"]),
+            script,
+            config=self.cfg,
+            boundaries=voice.get("boundaries") or [],
+        )
+        if not words:
+            return self._skip_v2(idea_id, "V2 word alignment produced no captions")
+
+        cues = [
+            {"kind": str(scene.get("sfx_cue") or "clue")}
+            for scene in scenes
+            if isinstance(scene, dict)
+        ]
+        mixed_audio = build_audio_mix(
+            Path(voice["path"]), words, cues, workdir / "audio", self.cfg
+        )
+
+        progress("rendering", idea_id=idea_id)
+        story_kind = str(
+            fact_packet.get("kind") or idea.get("kind") or "documented"
+        )
+        shots: list[dict[str, Any]] = []
+        for index, scene in enumerate(scenes):
+            if not isinstance(scene, dict):
+                return self._skip_v2(idea_id, f"V2 scene {index + 1} is not an object")
+            shot = dict(scene)
+            shot.setdefault("kind", story_kind)
+            shot.setdefault("topic", package.get("title") or idea.get("title"))
+            shots.append(shot)
+        images, visuals_summary = generate_scene_images(
+            shots, workdir / "visuals", self.cfg
+        )
+        if len(images) != 6:
+            return self._skip_v2(
+                idea_id, f"V2 visuals produced {len(images)}/6 required scene plates"
+            )
+
+        renderdir = workdir / "render"
+        reel = render_v2_video(
+            shots,
+            images,
+            words,
+            mixed_audio,
+            workdir / "reel.mp4",
+            config=self.cfg,
+            workdir=renderdir,
+        )
+
+        progress("quality_check", idea_id=idea_id)
+        quality = _v2_controller_quality(qa)
+        verdict = self.controller.review(
+            reel["path"],
+            title=str(package.get("title") or idea.get("title")),
+            script=script,
+            words=words,
+            caption_path=renderdir / "captions.ass",
+            niche=niche,
+            video_mode="cinematic_story",
+            quality=quality,
+        )
+        metadata = _v2_metadata(
+            idea, package, fact_packet, qa, voice, visuals_summary, reel
+        )
+        metadata["controller_checks"] = verdict.get("checks") or {}
+        metadata["spoken_script"] = script
+
+        progress("storing", idea_id=idea_id)
+        object_path = f"idea-{idea_id}/v2-{uuid.uuid4().hex}.mp4"
+        video_url = self.db.upload_video(reel["path"], object_path)
+        if not video_url:
+            raise RuntimeError("V2 Supabase Storage upload returned no URL")
+
+        self.cfg.output_dir.mkdir(parents=True, exist_ok=True)
+        slug = _safe_slug(str(package.get("title") or idea.get("title")))
+        suffix = "v2-rejected" if not verdict["passed"] else f"v2-{slug}"
+        archive = self.cfg.output_dir / f"idea-{idea_id}-{suffix}.mp4"
+        shutil.copy2(reel["path"], archive)
+
+        draft_status = "review" if verdict["passed"] else "rejected"
+        draft = self.db.create_draft({
+            "idea_id": idea_id,
+            "title": package.get("title") or idea.get("title"),
+            "description": package.get("description") or "",
+            "tags": list(package.get("tags") or []) + [
+                "v2", "cinematic_story", "review_required"
+            ],
+            "script": script,
+            "video_url": video_url,
+            "status": draft_status,
+            "scheduled_for": None,
+            "video_mode": "cinematic_story",
+            "metadata": metadata,
+        })
+        if not draft or draft.get("id") is None:
+            raise RuntimeError("V2 draft insert returned no row")
+        self.controller.record(draft["id"], verdict, metadata=metadata)
+        self.db.set_idea_status(idea_id, "completed")
+
+        result = {
+            **draft,
+            "mp4_path": str(archive.resolve()),
+            "qa_score": metadata["qa_score"],
+            "qa_mode": metadata["qa_mode"],
+            "writer_model": metadata["writer_model"],
+            "reviewer_model": metadata["reviewer_model"],
+            "tts_engine": metadata["tts_engine"],
+            "image_engine": metadata["image_engine"],
+            "clip_count": metadata["clip_count"],
+            "duration": metadata["duration_seconds"],
+            "file_size": metadata["file_size_bytes"],
+            "source_urls": metadata["source_urls"],
+            "fact_packet": metadata["fact_packet"],
+            "spoken_script": script,
+        }
+        if verdict["passed"]:
+            concept_hash = topic_hash(str(package.get("title") or idea["title"]), niche)
+            self.brain.remember(
+                niche,
+                str(package.get("title") or idea["title"]),
+                str(scenes[0].get("text") or "")[:160],
+                source_type=idea.get("source_type") or "story_bank",
+                performance_score=metadata["qa_score"],
+                topic_hash_value=concept_hash,
+            )
+            self.brain.update_performance(concept_hash, metadata["qa_score"])
+            log.info(
+                "V2 draft %s saved for visual review · QA %s/100 · %s clips · %.1fs",
+                draft["id"], metadata["qa_score"], metadata["clip_count"],
+                metadata["duration_seconds"],
+            )
+        else:
+            log.warning(
+                "V2 draft %s blocked by media QA · %s · %s",
+                draft["id"], verdict["quality_score"], verdict["reason"],
+            )
+        return result
 
     def run(self, idea_id: int) -> dict[str, Any] | None:
         idea = self.db.get_idea(idea_id)
@@ -192,7 +521,10 @@ class Producer:
         motion = video_mode == "motion_graphics"
         web_mode = animated or motion
         mode_label = (
-            "2D animated" if animated else "motion graphics" if motion else "dark cinematic"
+            "2D animated" if animated
+            else "motion graphics" if motion
+            else "cinematic story V2" if video_mode == "cinematic_story"
+            else "dark cinematic"
         )
         log.info(
             "Producing idea %s · %s · %.2fx · %s · %s",
@@ -202,6 +534,11 @@ class Producer:
         )
 
         try:
+            if video_mode == "cinematic_story":
+                # V2 is deliberately separate: no fallback scripts, no legacy QA
+                # heuristic, no auto-publish. Only approved facts reach render.
+                return self._run_v2(idea, idea_id, niche, context, workdir)
+
             progress("scripting", idea_id=idea_id)
             # 1 — 4-act story + scene tags (Brain-guided) -----------------------
             package = generate_package(
@@ -209,6 +546,8 @@ class Producer:
                 video_mode=video_mode,
             )
             scenes: list[dict[str, Any]] = package["scenes"]
+            if package.get("fallback"):
+                return self._skip_v2(idea_id, "Fallback scripts cannot enter rendering")
             script: str = package["script"]
             if len(script.split()) < 40:
                 raise RuntimeError("Generated story is too short to render")
@@ -221,6 +560,8 @@ class Producer:
                 config=self.cfg, video_mode=video_mode,
             )
             if int(quality.get("score") or 0) < self.cfg.qa_min_score:
+                if quality.get("status") == "qa_pending":
+                    return self._skip_v2(idea_id, "qa_pending: rendering blocked")
                 log.warning(
                     "Pre-render QA %s/100 below %s session minimum — rewriting once: %s",
                     quality.get("score"), self.cfg.qa_min_score, quality.get("reason"),
@@ -256,11 +597,7 @@ class Producer:
                         "Pre-render rewrite failed (%s) — keeping the first draft", exc
                     )
                 if int(quality.get("score") or 0) < self.cfg.qa_min_score:
-                    log.warning(
-                        "Script still %s/100 after one rewrite — rendering anyway "
-                        "(final controller review will decide)",
-                        quality.get("score"),
-                    )
+                    return self._skip_v2(idea_id, "Script QA failed after repair")
             else:
                 log.info(
                     "Pre-render QA %s/100 passed — %s",

@@ -156,19 +156,33 @@ class QAController:
         )
         return verdict
 
-    def record(self, draft_id: int, verdict: dict[str, Any]) -> dict[str, Any] | None:
+    def record(
+        self,
+        draft_id: int,
+        verdict: dict[str, Any],
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
         """Persist the audit row and return it."""
+        checks = dict(verdict.get("checks") or {})
+        if metadata:
+            checks["v2_metadata"] = metadata
         payload = {
             "draft_id": draft_id,
             "passed": bool(verdict.get("passed")),
             "quality_score": int(verdict.get("quality_score") or 0),
-            "checks": verdict.get("checks") or {},
+            "checks": checks,
             "reason": verdict.get("reason"),
         }
+        if metadata:
+            payload["metadata"] = metadata
         try:
             rows = self.client.table("controller_logs").insert(payload).execute().data
             return rows[0] if rows else None
         except Exception as exc:
+            if metadata and "metadata" in str(exc).lower():
+                payload.pop("metadata", None)
+                rows = self.client.table("controller_logs").insert(payload).execute().data
+                return rows[0] if rows else None
             log.warning(
                 "Could not write controller_logs (%s). Run supabase/migration_v2.sql.",
                 exc,

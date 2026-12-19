@@ -1,0 +1,151 @@
+[
+  {
+    "id": "isro-apple-bullock-cart",
+    "title": "ISRO's APPLE Satellite and the Bullock-Cart Test",
+    "kind": "documented",
+    "source_url": "https://www.isro.gov.in/APPLE.html",
+    "summary": "APPLE was ISRO's first indigenous experimental communication satellite. A bullock cart provided a non-magnetic setting for an antenna test before launch.",
+    "facts": [
+      "APPLE stood for Ariane Passenger PayLoad Experiment and was India's first experimental geostationary communication satellite.",
+      "ISRO launched APPLE on 19 June 1981 aboard an Ariane rocket from Kourou.",
+      {"statement": "Engineers placed APPLE on a bullock cart in an open field to provide a non-magnetic environment for an antenna test after problems with its telemetry, tracking and control links.", "source_url": "https://www.hindustantimes.com/india-news/before-india-space-milestone-isro-had-to-put-a-673kg-satellite-on-a-bullock-cart-101781929429273.html"}
+    ]
+  },
+  {
+    "id": "chandrayaan-3-hop",
+    "title": "Chandrayaan-3 and the Vikram Lander Hop",
+    "kind": "documented",
+    "source_url": "https://en.wikipedia.org/wiki/Chandrayaan-3",
+    "summary": "Chandrayaan-3 landed near the Moon's south pole in August 2023, and ISRO used a short hop of the Vikram lander to validate its landing engines after touchdown.",
+    "facts": [
+      "Chandrayaan-3 landed near the Moon's south polar region on 23 August 2023.",
+      "ISRO reported that the Vikram lander performed a short hop after landing to test its engines.",
+      "The Chandrayaan-3 mission included a lander named Vikram and a rover named Pragyan."
+    ]
+  },
+  {
+    "id": "delhi-iron-pillar",
+    "title": "The Corrosion-Resistant Iron Pillar of Delhi",
+    "kind": "documented",
+    "source_url": "https://en.wikipedia.org/wiki/Iron_Pillar_of_Delhi",
+    "summary": "A tall wrought-iron pillar in Delhi's Qutb complex has survived for centuries with little visible rust, and studies link this to its phosphorus-rich composition.",
+    "facts": [
+      "The Iron Pillar stands in the Qutb complex in Mehrauli, Delhi.",
+      "The pillar is roughly seven metres tall and is made of wrought iron.",
+      "Studies have linked the pillar's resistance to corrosion to a protective layer formed by phosphorus in the iron.",
+      "The pillar carries an old Sanskrit inscription."
+    ]
+  },
+  {
+    "id": "lonar-lake",
+    "title": "Lonar Lake and Its Meteorite Crater",
+    "kind": "documented",
+    "source_url": "https://en.wikipedia.org/wiki/Lonar_crater_lake",
+    "summary": "Lonar Lake in Maharashtra sits inside a crater that researchers believe was created by a meteorite impact, and its water is saline and alkaline.",
+    "facts": [
+      "Lonar Lake is in Buldhana district, Maharashtra.",
+      "The lake lies inside a crater roughly two kilometres wide.",
+      "Researchers believe the crater was formed by a meteorite impact tens of thousands of years ago.",
+      "The lake water is saline and alkaline."
+    ]
+  },
+  {
+    "id": "roopkund-lake",
+    "title": "Roopkund Lake and the Himalayan Skeletons",
+    "kind": "documented",
+    "source_url": "https://en.wikipedia.org/wiki/Roopkund",
+    "summary": "A high-altitude lake in Uttarakhand is known for the human skeletal remains found near its shore, which studies date to roughly the ninth century.",
+    "facts": [
+      "Roopkund is a high-altitude Himalayan lake in Uttarakhand.",
+      "Hundreds of human skeletal remains have been found near the lake's shore.",
+      "Studies suggest that many of the remains date to around the ninth century."
+    ]
+  },
+  {
+    "id": "dholavira",
+    "title": "Dholavira: A Planned Harappan City",
+    "kind": "documented",
+    "source_url": "https://whc.unesco.org/en/list/1545/",
+    "summary": "Dholavira in Gujarat was a major city of the Indus Valley Civilisation, known for its planned layout and rock-cut water reservoirs, and is now a UNESCO World Heritage Site.",
+    "facts": [
+      "Dholavira is an archaeological site on Khadir Bet island in Gujarat's Kutch district.",
+      "It was a major city of the Indus Valley, or Harappan, Civilisation.",
+      "The site has large reservoirs cut into rock for storing water.",
+      "UNESCO inscribed Dholavira as a World Heritage Site in 2021."
+    ]
+  },
+  {
+    "id": "kuldhara-legend",
+    "title": "Kuldhara: The Empty Village Legend",
+    "kind": "folklore",
+    "source_url": "https://en.wikipedia.org/wiki/Kuldhara",
+    "summary": "Kuldhara in Rajasthan is an abandoned village surrounded by a local legend that its residents left in a single night.",
+    "facts": [
+      "Kuldhara is an abandoned village in Jaisalmer district, Rajasthan.",
+      "Local legend says the village was emptied overnight by its residents.",
+      "Local lore also warns visitors against staying in the village after sunset."
+    ]
+  },
+  {
+    "id": "bhangarh-legend",
+    "title": "Bhangarh Fort and Its Haunted Legend",
+    "kind": "folklore",
+    "source_url": "https://en.wikipedia.org/wiki/Bhangarh_Fort",
+    "summary": "Bhangarh Fort in Rajasthan is the subject of local ghost stories, and an official sign asks visitors not to enter after sunset.",
+    "facts": [
+      "Bhangarh Fort is in Alwar district, Rajasthan.",
+      "Local legend describes the fort as haunted.",
+      "A sign at the site asks visitors not to enter the fort between sunset and sunrise."
+    ]
+  },
+  {
+    "id": "akbar-birbal-line-puzzle",
+    "title": "Akbar, Birbal and the Line Puzzle",
+    "kind": "folklore",
+    "source_url": "https://en.wikipedia.org/wiki/Birbal",
+    "summary": "A well-known Akbar-Birbal folk tale in which Birbal makes a drawn line appear shorter without erasing it.",
+    "facts": [
+      "Birbal is remembered as a courtier in the Mughal emperor Akbar's court.",
+      "In the folk tale, Akbar draws a line and challenges the court to make it look shorter.",
+      "The story says Birbal drew a longer line beside it, so the first line appeared shorter."
+    ]
+  },
+  {
+    "id": "vikram-betaal",
+    "title": "Vikram and Betaal: The Sanskrit Tale Cycle",
+    "kind": "folklore",
+    "source_url": "https://en.wikipedia.org/wiki/Vetala_Panchavimshati",
+    "summary": "A Sanskrit story cycle in which King Vikrama is asked to carry a spirit called a vetala from a cremation ground and answers its riddles.",
+    "facts": [
+      "The Vetala Panchavimshati is a Sanskrit collection of tales built around a vetala.",
+      "In the frame story, King Vikrama is asked to carry a vetala from a cremation ground.",
+      "The vetala poses riddles that test the king's judgement."
+    ]
+  },
+  {
+    "id": "konark-sun-temple",
+    "title": "Konark Sun Temple and Its Stone Chariot",
+    "kind": "documented",
+    "source_url": "https://whc.unesco.org/en/list/149/",
+    "summary": "The thirteenth-century Sun Temple at Konark in Odisha is designed as a stone chariot and is a UNESCO World Heritage Site.",
+    "facts": [
+      "The Sun Temple at Konark is in Odisha and was built in the thirteenth century.",
+      "The temple is designed as a chariot with twelve pairs of stone wheels.",
+      "The temple is dedicated to the sun god Surya.",
+      "UNESCO lists the Konark Sun Temple as a World Heritage Site."
+    ]
+  },
+  {
+    "id": "chand-baori",
+    "title": "Chand Baori: The Deep Stepwell of Abhaneri",
+    "kind": "documented",
+    "source_url": "https://en.wikipedia.org/wiki/Chand_Baori",
+    "summary": "Chand Baori in Rajasthan is a deep stepwell with thousands of narrow steps arranged in a striking geometric pattern.",
+    "facts": [
+      "Chand Baori is a stepwell in Abhaneri, Rajasthan.",
+      "It has roughly 3,500 steps arranged in a symmetrical pattern.",
+      "Stepwells were built to store and reach groundwater in dry regions.",
+      "The stepwell is generally dated to around the eighth or ninth century."
+    ]
+  }
+]

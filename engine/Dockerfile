@@ -19,10 +19,14 @@ ENV LOW_MEMORY_MODE=${LOW_MEMORY_MODE}
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ffmpeg \
+        fontconfig \
+        libass9 \
+        libharfbuzz0b \
         fonts-noto-core \
         fonts-noto-extra \
         fonts-noto-color-emoji \
         ca-certificates \
+    && fc-match "Noto Sans Devanagari:bold" \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

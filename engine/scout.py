@@ -7,12 +7,16 @@ Sources:
   3. YouTube trending feed (region-aware, yt-dlp).
   4. Google News RSS (`when:1d`) for breaking stories in tracked niches.
   5. Reddit hot Atom/RSS feeds for high-engagement story discussions.
+  6. V2 evidence discovery (cloud/fast path): curated story-bank rotation,
+     Live Hindustan RSS and Wikipedia On This Day — each with a fact packet.
+     This path never uses YouTube search, Google News or Reddit discovery.
 
 Genuine breakout velocity is ``views ÷ age_hours`` for each fresh upload,
 divided by the niche baseline (median of the pool, floored at a sane static
 baseline). Every candidate is hashed against the Central Brain, duplicates are
 recorded but skipped, and each surviving idea is auto-assigned the studio mode
-that fits it best (`animated_2d`, `motion_graphics`, or `cinematic`).
+that fits it best (`cinematic_story`, `animated_2d`, `motion_graphics` or
+`cinematic`). V2 candidates default to `cinematic_story`.
 
 Run manually:  python scout.py --once [--niche "mythology"]
 """
@@ -213,7 +217,8 @@ SPIDER_FEEDS: tuple[tuple[str, str], ...] = (
     ("AI news hindi shorts", "ai tech"),
 )
 
-# Niche labels that unambiguously imply one studio mode.
+# Legacy niche labels. Kept for reference; V2 auto-assignment now always uses
+# cinematic_story, and callers can still pass an explicit payload video_mode.
 _NICHE_MODE_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "animated_2d",
@@ -246,18 +251,14 @@ _NICHE_MODE_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
 def assign_video_mode(title: str, source_type: str, niche: str = "") -> str:
     """Pick the studio mode that fits a candidate best.
 
-    Explicit niche labels win (a Panchatantra feed always becomes a cartoon
-    katha), then keyword votes from the title/niche, then a source default.
+    V2 discovery sources (story bank, Live Hindustan, Wikipedia) and every
+    storytelling/news/mystery/science/history candidate use `cinematic_story`.
+    News candidates are never auto-assigned `motion_graphics`. Callers that
+    need a different format can still pass an explicit ``video_mode`` in the
+    payload; ``niche`` is accepted for compatibility.
     """
-    haystack = f"{niche} {title}".lower()
-    for mode, words in _NICHE_MODE_HINTS:
-        if any(word in haystack for word in words):
-            return mode
-    if source_type == "reddit":
-        return "cinematic"
-    if source_type == "news":
-        return "motion_graphics"
-    return "cinematic"
+    del title, source_type, niche
+    return "cinematic_story"
 
 
 def _median(values: list[float]) -> float:
@@ -345,9 +346,22 @@ def _record(
     dry_run: bool,
     config: Config = CFG,
 ) -> dict[str, Any] | None:
-    """Score a candidate, then insert it as queued or skipped with a reason."""
+    """Score a candidate, then insert it as queued or skipped with a reason.
+
+    The V2 denylist is enforced here as a backstop for every scout path, and
+    any ``metadata`` (including the fact packet) is passed through untouched to
+    ``db.insert_idea``.
+    """
+    from cloud_scout import is_denied_topic
+
     hash_value = topic_hash(payload["title"], niche)
     duplicate = hash_value in seen_hashes or brain.find_duplicate(payload["title"], niche)
+    denied = is_denied_topic(
+        str(payload.get("title") or ""),
+        str(payload.get("summary") or payload.get("transcript") or ""),
+    )
+    if denied:
+        return None
     score = payload.get("story_score") if "story_score" in payload else story_score(
         str(payload.get("title") or ""),
         payload.get("transcript"),
@@ -368,10 +382,20 @@ def _record(
         if getattr(config, "scout_auto_mode", True)
         else None
     )
-    payload["video_mode"] = config.resolve_video_mode(
-        str(payload.get("video_mode") or auto_mode or default_mode or "")
+    raw_mode = str(payload.get("video_mode") or auto_mode or default_mode or "")
+    resolved_mode = config.resolve_video_mode(raw_mode)
+    # Keep cinematic_story explicit so V2 fact-packet rows stay recognizable;
+    # other explicit payload modes continue to be validated as before.
+    payload["video_mode"] = (
+        "cinematic_story" if raw_mode.strip().lower() == "cinematic_story" else resolved_mode
     )
-    if duplicate:
+    if denied:
+        payload = {
+            **payload,
+            "status": "skipped",
+            "skip_reason": "Blocked by V2 denylist",
+        }
+    elif duplicate:
         payload = {
             **payload,
             "status": "skipped",
@@ -1006,39 +1030,93 @@ def _scout_full(
         bot_handler.close()
 
 
-def cloud_story_score(title: str, summary: str, source: str) -> int:
-    """Calibrate useful snippets without inventing view counts or velocity.
+_CLOUD_SOURCE_BONUS = {
+    "news": 3,
+    "story_bank": 4,
+    "hindustan": 3,
+    "wikipedia": 4,
+    "reddit": 2,
+    "youtube": 2,
+}
 
-    Thin/listicle snippets stay below the publishing floor. Substantive stories
-    start at 65 and rise with independent story signals and Hindi specificity.
+
+def cloud_story_score(title: str, summary: str, source: str) -> int:
+    """Calibrate V2 snippets without inventing view counts or velocity.
+
+    Denied topics and generic Top-N/listicle snippets stay under the publishing
+    floor (<60). Curated story-bank, Hindustan and Wikipedia stories start at
+    65 and rise with independent signals and Hindi specificity.
     """
-    text = f"{title} {summary}".lower()
-    hits = sum(signal in text for signal in STORY_SIGNALS)
-    if len(title.strip()) < 16 or any(h in title.lower() for h in LISTICLE_HINTS):
+    from cloud_scout import is_denied_topic
+
+    title_text = str(title or "")
+    summary_text = str(summary or "")
+    if is_denied_topic(title_text, summary_text):
         return 40
-    if not hits and len(summary.split()) < 12:
+    text = f"{title_text} {summary_text}".lower()
+    hits = sum(signal in text for signal in STORY_SIGNALS)
+    if len(title_text.strip()) < 16 or any(h in title_text.lower() for h in LISTICLE_HINTS):
+        return 40
+    if not hits and len(summary_text.split()) < 12:
         return 52
-    return min(95, 65 + min(18, hits * 3) + (6 if re.search(r"[\u0900-\u097f]", text) else 0)
-               + (3 if "?" in title or re.search(r"\d", title) else 0) + (3 if source == "news" else 0))
+    return min(95, 65 + min(18, hits * 3)
+               + (6 if re.search(r"[\u0900-\u097f]", text) else 0)
+               + (3 if "?" in title_text or re.search(r"\d", title_text) else 0)
+               + _CLOUD_SOURCE_BONUS.get(str(source or "").strip().lower(), 2))
 
 
 def _cloud_pass(db: Database, config: Config, dry_run: bool, niche: str | None) -> list[dict[str, Any]]:
-    from cloud_scout import discover
-    query = niche or config.news_niches[int(time.time() // 3600) % max(1, len(config.news_niches))] if config.news_niches else (niche or "भारत रहस्य")
+    """Evidence-backed V2 pass: bank rotation + Hindustan + Wikipedia only."""
+    from cloud_scout import discover, is_denied_topic, load_story_bank
+
+    query = niche or (
+        config.news_niches[int(time.time() // 3600) % max(1, len(config.news_niches))]
+        if config.news_niches else (niche or "भारत रहस्य")
+    )
     subreddit = (config.reddit_subreddits or ("Damnthatsinteresting",))[0]
-    candidates = discover(query, subreddit)
+    bank_ids = [str(entry.get("id")) for entry in load_story_bank() if entry.get("id")]
+    existing_ids = set(db.existing_source_ids(bank_ids) or ())
+    candidates = discover(query, subreddit, existing_ids=existing_ids)
     brain, seen = Brain(db), set()
     rows = []
-    for entry in sorted(candidates, key=lambda e: cloud_story_score(e["title"], e.get("summary", ""), e["source_type"]), reverse=True)[:16]:
-        source = entry["source_type"]
-        source_id = entry["id"] if source == "youtube" else source + ":" + topic_hash(entry["title"], query)[:24]
-        if source_id in db.existing_source_ids([source_id]):
+    ranked = sorted(
+        candidates,
+        key=lambda entry: cloud_story_score(
+            str(entry.get("title") or ""),
+            str(entry.get("summary") or ""),
+            str(entry.get("source_type") or ""),
+        ),
+        reverse=True,
+    )
+    for entry in ranked[:16]:
+        title = str(entry.get("title") or "").strip()
+        summary = str(entry.get("summary") or "")
+        if not title or is_denied_topic(title, summary):
             continue
+        source = str(entry.get("source_type") or "story_bank")
+        identifier = str(entry.get("id") or "")
+        source_id = (
+            identifier if source in {"story_bank", "youtube"}
+            else f"{source}:{identifier or topic_hash(title, query)[:24]}"
+        )
+        if not source_id or source_id in set(db.existing_source_ids([source_id]) or ()):
+            continue
+        metadata = {
+            "fact_packet": entry.get("fact_packet"),
+            "facts": entry.get("facts") or [],
+            "kind": entry.get("kind") or "documented",
+            "source_url": entry.get("source_url") or "",
+            "topic": title,
+        }
         row = _record(db, brain, seen, {
-            "source_video_id": source_id, "title": truncate(entry["title"], 240),
-            "transcript": truncate(entry.get("summary", ""), 3000) or None,
-            "source_type": source, "views": 0, "velocity_multiplier": 0,
-            "story_score": cloud_story_score(entry["title"], entry.get("summary", ""), source),
+            "source_video_id": source_id,
+            "title": truncate(title, 240),
+            "transcript": truncate(summary, 3000) or None,
+            "source_type": source,
+            "views": 0,
+            "velocity_multiplier": 0,
+            "story_score": cloud_story_score(title, summary, source),
+            "metadata": metadata,
         }, query, dry_run, config)
         if row:
             rows.append(row)

@@ -258,7 +258,7 @@ class Config:
     # Studio format: 'cinematic' (Dark Cinematic Mystery) or 'animated_2d'
     # (2D Animated Story with illustrated scenes). The writer, voice and
     # producer all read this single value, and can be overridden per idea.
-    video_mode: str = field(default_factory=lambda: _env("VIDEO_MODE", "cinematic").lower())
+    video_mode: str = field(default_factory=lambda: _env("VIDEO_MODE", "cinematic_story").lower())
     # Warm, emotive Hindi voices for the 2D storybook format.
     animated_tts_voice: str = field(
         default_factory=lambda: _env("ANIMATED_TTS_VOICE", "hi-IN-SwaraNeural")
@@ -417,7 +417,7 @@ class Config:
     def resolve_video_mode(self, value: str | None = None) -> str:
         """Return a valid studio format, defaulting to dark cinematic."""
         mode = (value or self.video_mode or "cinematic").strip().lower()
-        allowed = {"cinematic", "animated_2d", "motion_graphics"}
+        allowed = {"cinematic", "cinematic_story", "animated_2d", "motion_graphics"}
         return mode if mode in allowed else "cinematic"
 
     def resolve_visual_style(self, value: str | None = None) -> str:

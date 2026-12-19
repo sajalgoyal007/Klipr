@@ -1,0 +1,315 @@
+"""V2 sequential renderer: 720x1280 beats, burned ASS captions, mixed audio.
+
+No browser is involved. Each scene's single plate is copied into a temporary
+workspace, rendered into two motion beats, then removed before the next scene
+is opened, so peak memory stays bounded on 512 MB tiers.
+"""
+
+from __future__ import annotations
+
+import logging
+import shutil
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from config import CFG, Config
+from media import probe_duration
+from utils import run_command
+
+log = logging.getLogger("klipr.v2_renderer")
+
+WIDTH = 720
+HEIGHT = 1280
+FPS = 24
+SCENES = 6
+BEATS_PER_SCENE = 2
+
+_FONT = "Noto Sans Devanagari Bold"
+_SIZE = 52
+_WHITE = "&H00FFFFFF&"
+_GOLD = "&H0052D5FF&"  # ASS uses BGR: #FFD552
+_BLACK = "&H00000000&"
+_POSITION = r"{\pos(330,886)}"
+
+_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".ppm", ".tif", ".tiff"}
+
+
+def _timestamp(seconds: float) -> str:
+    centiseconds = max(0, int(round(seconds * 100)))
+    hours, remainder = divmod(centiseconds, 360_000)
+    minutes, remainder = divmod(remainder, 6_000)
+    secs, cents = divmod(remainder, 100)
+    return f"{hours}:{minutes:02d}:{secs:02d}.{cents:02d}"
+
+
+def _chunks(words: list[dict], max_words: int = 4) -> list[list[dict]]:
+    """Group 2–4 whole tokens per caption chunk (never split a conjunct)."""
+    chunks: list[list[dict]] = []
+    current: list[dict] = []
+    for item in words or []:
+        if not isinstance(item, dict):
+            continue
+        token = " ".join(str(item.get("word") or "").split())
+        if not token:
+            continue
+        clean = dict(item)
+        clean["word"] = token
+        current.append(clean)
+        if len(current) >= max_words or any(mark in token for mark in "।॥.!?"):
+            chunks.append(current)
+            current = []
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _karaoke_text(chunk: list[dict], active: int) -> str:
+    """Mark every whole word with \\k; only the active word turns gold."""
+    parts: list[str] = []
+    for index, item in enumerate(chunk):
+        start = float(item.get("start") or 0.0)
+        end = float(item.get("end") or start + 0.25)
+        centiseconds = max(3, int(round((end - start) * 100)))
+        colour = _GOLD if index == active else _WHITE
+        prefix = f"{{\\k{centiseconds}\\c{colour}\\2c{colour}}}"
+        separator = r"\N" if index == 2 and len(chunk) > 2 else " "
+        parts.append(prefix + str(item.get("word")) + separator)
+    return "".join(parts).rstrip()
+
+
+def build_ass(words: list[dict], destination: Path, config: Config = CFG) -> Path:
+    """Write a Devanagari karaoke ASS track positioned at ``pos(330,886)``.
+
+    Captions use 2–4 words per chunk across at most two lines. The currently
+    spoken word is highlighted in full with ASS ``\\k``, inactive words stay
+    white, and there is a 4 px black outline for legibility over any plate.
+    """
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    total = max(
+        1.0,
+        max((float(item.get("end") or 0) for item in words if isinstance(item, dict)),
+            default=8.0) + 0.5,
+    )
+    head = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {WIDTH}
+PlayResY: {HEIGHT}
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+YCbCr Matrix: TV.709
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Caption,{_FONT},{_SIZE},{_WHITE},{_GOLD},{_BLACK},&H80000000,-1,0,0,0,100,100,0,0,1,4,0,5,0,110,280,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+
+    lines: list[str] = []
+    for chunk in _chunks(words):
+        chunk_start = max(0.0, float(chunk[0].get("start") or 0.0))
+        chunk_end = max(
+            chunk_start + 0.3, float(chunk[-1].get("end") or chunk_start + 0.3)
+        ) + 0.10
+        for index, item in enumerate(chunk):
+            start = min(chunk_end, max(chunk_start, float(item.get("start") or chunk_start)))
+            end = min(chunk_end, max(start + 0.10, float(item.get("end") or start + 0.10)))
+            if end <= start:
+                end = start + 0.10
+            text = _karaoke_text(chunk, index)
+            lines.append(
+                f"Dialogue: 0,{_timestamp(start)},{_timestamp(end)},Caption,,0,0,0,,"
+                f"{_POSITION}{text}"
+            )
+    destination.write_text(head + "\n".join(lines) + "\n", encoding="utf-8")
+    log.info("V2 ASS captions: %s event(s) → %s", len(lines), destination.name)
+    return destination
+
+
+def _beat_filter(scene: int, beat: int, duration: float, reveal: bool) -> str:
+    """Build one cinematic beat: punch-in, detail crop, pull-out or reveal."""
+    frames = max(2, int(round(duration * FPS)))
+    centred_x = "iw/2-(iw/zoom/2)"
+    centred_y = "ih/2-(ih/zoom/2)"
+    if reveal:
+        zoom = f"min(1.14,1.04+0.08*in/{frames})"
+        x_expr = f"max(0,min(iw-iw/zoom,{centred_x}+3*sin(in/2)))"
+        y_expr = f"max(0,min(ih-ih/zoom,{centred_y}+3*cos(in/3)))"
+    elif beat == 0 and scene % 2 == 0:
+        zoom = f"min(1.15,1.02+0.13*in/{frames})"  # punch-in
+        x_expr = f"{centred_x}+2*sin(in/12)"
+        y_expr = centred_y
+    elif beat == 1:
+        zoom = "1.22"  # detail crop, slow drift toward the subject
+        x_expr = f"max(0,min(iw-iw/zoom,(iw-iw/zoom)*min(1,in/{frames})))"
+        y_expr = f"max(0,min(ih-ih/zoom,{centred_y}+4*cos(in/14)))"
+    else:
+        zoom = f"max(1.04,1.18-0.14*in/{frames})"  # slow pull-out
+        x_expr = centred_x
+        y_expr = f"max(0,min(ih-ih/zoom,{centred_y}+3*sin(in/15)))"
+    return (
+        f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,"
+        f"crop={WIDTH}:{HEIGHT},setsar=1,fps={FPS},"
+        "eq=contrast=1.08:saturation=1.06:brightness=-0.01,"
+        f"zoompan=z='{zoom}':x='{x_expr}':y='{y_expr}':"
+        f"d=1:s={WIDTH}x{HEIGHT}:fps={FPS},"
+        "noise=alls=3:allf=t,"
+        "vignette=PI/6,"
+        "format=yuv420p"
+    )
+
+
+def _render_beat(
+    image: Path, destination: Path, beat_filter: str, duration: float, config: Config
+) -> None:
+    """Encode one still image into a short motion clip with one FFmpeg process."""
+    command = [
+        config.ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
+        "-threads", "1", "-filter_threads", "1",
+        "-loop", "1", "-framerate", str(FPS), "-t", f"{duration:.3f}",
+        "-i", image.name,
+        "-vf", beat_filter,
+        "-an",
+        "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast", "-crf", "20",
+        "-pix_fmt", "yuv420p", "-r", str(FPS), "-t", f"{duration:.3f}",
+        destination.name,
+    ]
+    run_command(command, cwd=image.parent, timeout=300)
+
+
+def _concat_clips(clips: list[Path], destination: Path, workdir: Path, config: Config) -> None:
+    """Stream-copy the beats into video_raw.mp4 (no re-encoding, no RAM load)."""
+    listing = workdir / "concat.txt"
+    listing.write_text(
+        "\n".join(f"file '{clip.name}'" for clip in clips) + "\n", encoding="utf-8"
+    )
+    run_command(
+        [
+            config.ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
+            "-threads", "1", "-filter_threads", "1",
+            "-f", "concat", "-safe", "0", "-i", listing.name,
+            "-c", "copy", "-movflags", "+faststart", destination.name,
+        ],
+        cwd=workdir,
+        timeout=300,
+    )
+
+
+def _finalize(
+    raw: Path,
+    captions: Path,
+    audio_path: Path,
+    destination: Path,
+    workdir: Path,
+    config: Config,
+) -> None:
+    """Burn captions, mux the mixed audio and write a faststart yuv420p MP4."""
+    command = [
+        config.ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
+        "-threads", "1", "-filter_threads", "1",
+        "-i", raw.name,
+        "-i", str(audio_path.resolve()),
+        "-vf", "ass=captions.ass:shaping=complex",
+        "-map", "0:v:0", "-map", "1:a:0",
+        "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast", "-crf", "20",
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
+        "-movflags", "+faststart", "-shortest",
+        str(destination.resolve()),
+    ]
+    run_command(command, cwd=workdir, timeout=600)
+
+
+def render_v2_video(
+    shots: list[dict],
+    images: list[Path],
+    words: list[dict],
+    audio_path: Path,
+    destination: Path,
+    config: Config = CFG,
+    workdir: Path | None = None,
+    captions_path: Path | None = None,
+) -> dict[str, Any]:
+    """Render up to six scenes into twelve beats and a captioned final video.
+
+    Each scene loads exactly one image, renders its two beats, and deletes its
+    working copy before the next scene. The temporary workspace is always
+    removed in ``finally``.
+    """
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    duration = probe_duration(audio_path, config)
+    if duration <= 0:
+        raise RuntimeError("V2 render needs a readable mixed audio track")
+    if len(shots) != SCENES or len(images) != SCENES or not all(Path(p).is_file() for p in images):
+        raise RuntimeError("V2 requires six approved shots and six generated images")
+    scene_count = SCENES
+    beat_count = scene_count * BEATS_PER_SCENE
+    beat_duration = duration / beat_count
+    boundaries = [0.0]
+    word_offset = 0
+    for shot in shots[:-1]:
+        word_offset += len(str(shot.get("text") or "").split())
+        boundaries.append(float(words[word_offset]["start"]) if 0 < word_offset < len(words)
+                          else len(boundaries) * duration / SCENES)
+    boundaries.append(duration)
+    if any(b <= a for a, b in zip(boundaries, boundaries[1:])):
+        raise RuntimeError("Scene word timings are not monotonic")
+
+    workspace = workdir or Path(tempfile.mkdtemp(prefix="klipr_v2_render_"))
+    owns_workspace = workdir is None
+    workspace.mkdir(parents=True, exist_ok=True)
+    clips: list[Path] = []
+    try:
+        captions = workspace / "captions.ass"
+        if captions_path and Path(captions_path).exists():
+            if Path(captions_path).resolve() != captions.resolve():
+                shutil.copyfile(captions_path, captions)
+        else:
+            build_ass(words, captions, config)
+
+        for scene in range(scene_count):
+            beat_duration = (boundaries[scene + 1] - boundaries[scene]) / BEATS_PER_SCENE
+            source = images[scene]
+            source = Path(source)
+            suffix = source.suffix.lower() if source.suffix.lower() in _IMAGE_SUFFIXES else ".jpg"
+            local = workspace / f"scene_{scene:02d}{suffix}"
+            shutil.copyfile(source, local)
+            try:
+                for beat in range(BEATS_PER_SCENE):
+                    index = scene * BEATS_PER_SCENE + beat
+                    clip = workspace / f"beat_{index:02d}.mp4"
+                    reveal = scene == min(3, scene_count - 1) and beat == 1
+                    _render_beat(
+                        local, clip, _beat_filter(scene, beat, beat_duration, reveal),
+                        beat_duration, config,
+                    )
+                    clips.append(clip)
+            finally:
+                # Release the plate before opening the next scene.
+                local.unlink(missing_ok=True)
+
+        raw = workspace / "video_raw.mp4"
+        _concat_clips(clips, raw, workspace, config)
+        _finalize(raw, captions, audio_path, destination, workspace, config)
+
+        if not destination.exists() or destination.stat().st_size < 50_000:
+            raise RuntimeError("V2 render finished but produced an unusable MP4")
+        final_duration = probe_duration(destination, config) or round(duration, 3)
+        log.info(
+            "V2 render complete: %s clips, %.1fs, %.1f MB",
+            len(clips), final_duration, destination.stat().st_size / (1024 * 1024),
+        )
+        return {
+            "path": destination,
+            "clips": len(clips),
+            "duration": round(final_duration, 3),
+            "size": destination.stat().st_size,
+        }
+    finally:
+        if owns_workspace:
+            shutil.rmtree(workspace, ignore_errors=True)
+
+
+__all__ = ["build_ass", "render_v2_video"]

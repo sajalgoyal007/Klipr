@@ -6,7 +6,9 @@ through this module so the pipeline stages stay free of SQL/PostgREST details.
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
@@ -30,6 +32,95 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 }
 
 DRAFT_BUCKET = "klipr-renders"
+
+# Migration_v10 adds real `metadata` JSONB columns. Until that migration is
+# applied, V2 audit data is embedded in existing text columns so a cloud draft
+# never silently loses its writer/reviewer/fact provenance.
+_METADATA_MARKER = "[[KLIPR_V2_METADATA:"
+_METADATA_SUFFIX = "]]"
+_V2_TAG_PREFIX = "v2:"
+
+
+def _embed_metadata(text: str, metadata: dict[str, Any]) -> str:
+    if not metadata:
+        return text
+    blob = json.dumps(metadata, ensure_ascii=False, separators=(",", ":"), default=str)
+    base = _strip_metadata(text)
+    return f"{base}\n\n{_METADATA_MARKER}{blob}{_METADATA_SUFFIX}" if base else (
+        f"{_METADATA_MARKER}{blob}{_METADATA_SUFFIX}"
+    )
+
+
+def _extract_metadata(text: str) -> dict[str, Any]:
+    raw = str(text or "")
+    match = re.search(
+        re.escape(_METADATA_MARKER) + r"(.*?)" + re.escape(_METADATA_SUFFIX),
+        raw,
+        flags=re.S,
+    )
+    if not match:
+        return {}
+    try:
+        value = json.loads(match.group(1))
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _strip_metadata(text: str) -> str:
+    return re.sub(
+        r"\s*" + re.escape(_METADATA_MARKER) + r".*?" + re.escape(_METADATA_SUFFIX),
+        "",
+        str(text or ""),
+        flags=re.S,
+    ).rstrip()
+
+
+def _metadata_tags(metadata: dict[str, Any], status: str | None = None) -> list[str]:
+    tags: list[str] = ["v2:metadata=" + json.dumps(metadata, ensure_ascii=False, separators=(",", ":"), default=str)]
+    for key in ("pipeline", "writer_model", "reviewer_model", "qa_mode", "qa_score"):
+        if key in metadata:
+            tags.append(f"{_V2_TAG_PREFIX}{key}={metadata[key]}")
+    if status:
+        tags.append(f"{_V2_TAG_PREFIX}status={status}")
+    return tags
+
+
+def _tags_metadata(tags: Any) -> dict[str, Any]:
+    metadata: dict[str, Any] = {}
+    for tag in tags or []:
+        text = str(tag)
+        if not text.startswith(_V2_TAG_PREFIX) or "=" not in text:
+            continue
+        key, value = text[len(_V2_TAG_PREFIX):].split("=", 1)
+        if key == "metadata":
+            try:
+                data = json.loads(value)
+                if isinstance(data, dict):
+                    metadata.update(data)
+            except ValueError:
+                pass
+            continue
+        metadata[key.strip()] = value.strip()
+    return metadata
+
+
+def _normalize_row(row: dict[str, Any], *, from_idea: bool = False) -> dict[str, Any]:
+    """Expose embedded V2 metadata through the same shape as migration_v10 rows."""
+    result = dict(row)
+    embedded = _extract_metadata(result.get("transcript") if from_idea else "")
+    tags = _tags_metadata(result.get("tags"))
+    metadata = {**embedded, **tags, **(result.get("metadata") or {})}
+    if metadata:
+        result["metadata"] = metadata
+    if from_idea and metadata.get("v2_pipeline"):
+        result["video_mode"] = str(metadata["v2_pipeline"])
+    if not from_idea:
+        if metadata.get("pipeline"):
+            result["video_mode"] = str(metadata["pipeline"])
+        if metadata.get("status"):
+            result["status"] = str(metadata["status"])
+    return result
 
 
 class Database:
@@ -137,33 +228,52 @@ class Database:
         return found
 
     def insert_idea(self, payload: dict[str, Any]) -> dict[str, Any] | None:
-        try:
-            rows = self.client.table("viral_ideas").insert(payload).execute().data
-            return rows[0] if rows else None
-        except Exception as exc:  # unique violation = already tracked
-            message = str(exc).lower()
-            missing = {
-                key
-                for key in ("story_score", "video_mode")
-                if key in payload and key in message
-            }
-            if missing:
-                # Older databases may not have migration_v3/v4 yet; keep the
-                # scout working without those columns instead of dropping ideas.
-                fallback = {
-                    key: value for key, value in payload.items() if key not in missing
-                }
-                try:
-                    rows = self.client.table("viral_ideas").insert(fallback).execute().data
-                    return rows[0] if rows else None
-                except Exception as retry_exc:
+        """Insert an idea, degrading safely on databases missing V2 columns.
+
+        migration_v10 adds `metadata` and widens the mode/source constraints.
+        Until it is applied, provenance is embedded in `transcript` and the
+        legacy enum values are stored instead, so the V2 path still works.
+        """
+        work = dict(payload)
+        for _attempt in range(6):
+            try:
+                rows = self.client.table("viral_ideas").insert(work).execute().data
+                return _normalize_row(rows[0], from_idea=True) if rows else None
+            except Exception as exc:  # unique violation = already tracked
+                message = str(exc).lower()
+                changed = False
+                if "metadata" in message and "metadata" in work:
+                    metadata = work.pop("metadata") or {}
+                    work["transcript"] = _embed_metadata(work.get("transcript"), metadata)
+                    changed = True
+                if (
+                    "video_mode" in message
+                    and str(work.get("video_mode") or "").lower() == "cinematic_story"
+                ):
+                    metadata = {
+                        **_extract_metadata(work.get("transcript")),
+                        **(work.pop("metadata", {}) or {}),
+                    }
+                    metadata["v2_pipeline"] = "cinematic_story"
+                    work["video_mode"] = "cinematic"
+                    work["transcript"] = _embed_metadata(work.get("transcript"), metadata)
+                    changed = True
+                if (
+                    "source_type" in message
+                    and str(work.get("source_type") or "") in {"story_bank", "hindustan", "wikipedia"}
+                ):
+                    work["source_type"] = "news"
+                    changed = True
+                if "story_score" in message and "story_score" in work:
+                    work.pop("story_score", None)
+                    changed = True
+                if not changed:
                     log.info(
                         "Idea %s not inserted (%s)",
-                        payload.get("source_video_id"), retry_exc,
+                        payload.get("source_video_id"), exc,
                     )
                     return None
-            log.info("Idea %s not inserted (%s)", payload.get("source_video_id"), exc)
-            return None
+        return None
 
     def get_queued_ideas(self, limit: int = 1) -> list[dict[str, Any]]:
         return (
@@ -197,7 +307,7 @@ class Database:
         rows = (
             self.client.table("viral_ideas").select("*").eq("id", idea_id).limit(1).execute().data
         )
-        return rows[0] if rows else None
+        return _normalize_row(rows[0], from_idea=True) if rows else None
 
     def set_idea_status(self, idea_id: int, status: str) -> None:
         self.client.table("viral_ideas").update({"status": status}).eq("id", idea_id).execute()
@@ -229,16 +339,45 @@ class Database:
 
     # -------------------------------------------------------------------- drafts
     def create_draft(self, payload: dict[str, Any]) -> dict[str, Any]:
-        try:
-            rows = self.client.table("drafts").insert(payload).execute().data
-        except Exception as exc:
-            # Drafts still render on databases without migration_v4.
-            if "video_mode" in str(exc).lower() and "video_mode" in payload:
-                fallback = {k: v for k, v in payload.items() if k != "video_mode"}
-                rows = self.client.table("drafts").insert(fallback).execute().data
-            else:
-                raise
-        return rows[0]
+        """Insert a draft, degrading safely on pre-v10 databases.
+
+        Provenance is mirrored into `tags` when the JSONB column is absent, and
+        review-only status/mode are encoded the same way when the old CHECK
+        constraints are still installed.
+        """
+        work = dict(payload)
+        for _attempt in range(6):
+            try:
+                rows = self.client.table("drafts").insert(work).execute().data
+                return _normalize_row(rows[0]) if rows else {}
+            except Exception as exc:
+                message = str(exc).lower()
+                changed = False
+                if "metadata" in message and "metadata" in work:
+                    metadata = work.pop("metadata") or {}
+                    work["tags"] = list(dict.fromkeys(
+                        list(work.get("tags") or []) + _metadata_tags(metadata)
+                    ))
+                    changed = True
+                if (
+                    "video_mode" in message
+                    and str(work.get("video_mode") or "").lower() == "cinematic_story"
+                ):
+                    work["video_mode"] = "cinematic"
+                    work["tags"] = list(dict.fromkeys(
+                        list(work.get("tags") or []) + [f"{_V2_TAG_PREFIX}pipeline=cinematic_story"]
+                    ))
+                    changed = True
+                if "status" in message and str(work.get("status") or "") == "review":
+                    work["status"] = "waiting_ok"
+                    work["scheduled_for"] = None
+                    work["tags"] = list(dict.fromkeys(
+                        list(work.get("tags") or []) + [f"{_V2_TAG_PREFIX}status=review"]
+                    ))
+                    changed = True
+                if not changed:
+                    raise
+        return {}
 
     def count_drafts_since(self, since_iso: str) -> int:
         response = (
@@ -290,7 +429,7 @@ class Database:
             }).eq("id", row["id"]).eq("status", "processing").execute()
 
     def get_drafts(self, limit: int = 100) -> list[dict[str, Any]]:
-        return (
+        rows = (
             self.client.table("drafts")
             .select("*")
             .order("created_at", desc=True)
@@ -299,6 +438,7 @@ class Database:
             .data
             or []
         )
+        return [_normalize_row(row) for row in rows]
 
     def get_scheduled_times(self, from_iso: str, to_iso: str) -> set[datetime]:
         """Timestamps already occupied by scheduled/approved/posted drafts."""

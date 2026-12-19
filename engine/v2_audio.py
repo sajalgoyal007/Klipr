@@ -1,0 +1,696 @@
+"""V2 voice, word alignment and cinematic audio mix (512 MB-safe).
+
+Gemini 3.8 Flash TTS is the primary narrator; Edge is used only when Gemini
+fails or is quota-blocked. Word timings come from Groq Whisper verbose_json and
+are projected onto the exact approved Devanagari script. The final mix uses
+three stems and single-threaded FFmpeg filters.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import logging
+import math
+import re
+import unicodedata
+import wave
+from array import array
+from pathlib import Path
+from typing import Any
+
+import requests
+
+from config import CFG, Config
+from media import probe_duration
+from utils import run_command
+
+try:  # edge-tts is a declared dependency but keep imports side-effect free
+    import edge_tts
+except ImportError:  # pragma: no cover - exercised only on stripped installs
+    edge_tts = None  # type: ignore[assignment]
+
+log = logging.getLogger("klipr.v2_audio")
+
+GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
+GEMINI_TTS_MODELS = ("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts")
+GEMINI_VOICES = ("Kore", "Puck", "Algenib")
+
+# Style lives in metadata, never in the spoken transcript.
+VOICE_STYLE = (
+    "natural conversational North Indian Hindi, curious friend tone, "
+    "brisk pacing, brief pause before reveal"
+)
+EDGE_VOICE = "hi-IN-MadhurNeural"
+EDGE_RATE = "+14%"
+EDGE_PITCH = "-3Hz"
+
+GROQ_TRANSCRIPTION_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
+GROQ_WHISPER_MODEL = "whisper-large-v3"
+SAMPLE_RATE = 48_000
+_PUNCT = re.compile(r"^[\s\u0900-\u0902\u093c\u094d\u0964\u0965.,!?;:'\"()\[\]{}।॥-]+|[\s\u0900-\u0902\u093c\u094d\u0964\u0965.,!?;:'\"()\[\]{}।॥-]+$")
+
+
+def _gemini_key(config: Config) -> str:
+    return str(getattr(config, "gemini_api_key", "") or "").strip()
+
+
+def _groq_key(config: Config) -> str:
+    return str(getattr(config, "groq_api_key", "") or "").strip()
+
+
+def _interaction_payload(script: str, model: str, voice: str) -> dict[str, Any]:
+    """Separate the exact transcript from the speech style annotation.
+
+    This is the live-verified Gemini 3.8 `v1beta/interactions` shape: the spoken
+    `text` remains exactly the approved script while `speech_metadata.style`
+    carries all delivery directions.
+    """
+    return {
+        "model": model,
+        "input": [
+            {
+                "type": "user_input",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": script,
+                        "annotations": [
+                            {
+                                "type": "speech_metadata",
+                                "speaker": voice,
+                                "style": VOICE_STYLE,
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+        "response_format": {"type": "audio"},
+        "generation_config": {"speech_config": [{"voice": voice}]},
+    }
+
+
+def _decode_audio_payload(value: Any) -> bytes | None:
+    """Decode a base64 audio part from ``steps[].content[].data`` or a dict."""
+    if isinstance(value, dict):
+        for key in ("data", "audio", "bytes", "bytesBase64Encoded", "inline_data"):
+            if key in value:
+                found = _decode_audio_payload(value[key])
+                if found:
+                    return found
+        return None
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if "," in raw and raw.lower().startswith("data:"):
+        raw = raw.split(",", 1)[1]
+    raw = "".join(raw.split())
+    if len(raw) < 512:
+        return None
+    try:
+        decoded = base64.b64decode(raw, validate=False)
+    except (ValueError, TypeError, binascii.Error):
+        return None
+    return decoded or None
+
+
+def _looks_like_audio(payload: bytes) -> bool:
+    return (
+        len(payload) > 1_000
+        and (
+            payload[:4] == b"RIFF"
+            or payload[:3] == b"ID3"
+            or payload[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2")
+            or payload[:4] in (b"OggS", b"fLaC")
+        )
+    )
+
+
+def _extract_interaction_audio(body: Any, depth: int = 0) -> bytes | None:
+    """Find the first audio blob in an interactions response."""
+    if depth > 10 or body is None:
+        return None
+    if isinstance(body, dict):
+        for step in body.get("steps") or []:
+            for item in (step.get("content") or []) if isinstance(step, dict) else []:
+                if not isinstance(item, dict):
+                    continue
+                for key in ("data", "audio", "inline_data", "inlineData"):
+                    if key in item:
+                        found = _decode_audio_payload(item[key])
+                        if found and _looks_like_audio(found):
+                            return found
+        for key in ("data", "audio", "inline_data", "inlineData", "output"):
+            if key in body:
+                found = _decode_audio_payload(body[key])
+                if found and _looks_like_audio(found):
+                    return found
+        for value in body.values():
+            found = _extract_interaction_audio(value, depth + 1)
+            if found:
+                return found
+    elif isinstance(body, list):
+        for value in body:
+            found = _extract_interaction_audio(value, depth + 1)
+            if found:
+                return found
+    return None
+
+
+def _extract_interaction_boundaries(body: Any, depth: int = 0) -> list[dict]:
+    """Collect optional word timings if the interaction returned them."""
+    words: list[dict] = []
+    if depth > 10:
+        return words
+    if isinstance(body, dict):
+        for key in ("words", "timings", "word_boundaries"):
+            value = body.get(key)
+            if isinstance(value, list):
+                for item in value:
+                    if not isinstance(item, dict):
+                        continue
+                    word = item.get("word") or item.get("text")
+                    start = item.get("start") or item.get("startTime")
+                    end = item.get("end") or item.get("endTime")
+                    if word and start is not None and end is not None:
+                        words.append(
+                            {"word": str(word), "start": float(start), "end": float(end)}
+                        )
+                if words:
+                    return words
+        for value in body.values():
+            words = _extract_interaction_boundaries(value, depth + 1)
+            if words:
+                return words
+    elif isinstance(body, list):
+        for value in body:
+            words = _extract_interaction_boundaries(value, depth + 1)
+            if words:
+                return words
+    return []
+
+
+def _write_audio_bytes(payload: bytes, destination: Path, config: Config) -> None:
+    """Persist TTS bytes as a mono 24 kHz WAV for downstream processing."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if payload[:4] == b"RIFF" and payload[8:12] == b"WAVE":
+        destination.write_bytes(payload)
+        return
+    source = destination.with_suffix(".tts_source")
+    source.write_bytes(payload)
+    try:
+        run_command(
+            [
+                config.ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
+                "-i", str(source), "-vn", "-ac", "1", "-ar", "24000",
+                "-c:a", "pcm_s16le", str(destination),
+            ],
+            timeout=180,
+        )
+    finally:
+        source.unlink(missing_ok=True)
+    if not destination.exists() or destination.stat().st_size < 1_000:
+        raise RuntimeError("Could not decode Gemini TTS audio into WAV")
+
+
+async def _edge_stream(script: str, output: Path) -> list[dict]:
+    """Stream Edge neural audio plus real WordBoundary timings."""
+    if edge_tts is None:
+        raise RuntimeError("edge-tts is not installed")
+    boundaries: list[dict] = []
+    try:
+        communicate = edge_tts.Communicate(
+            script, EDGE_VOICE, rate=EDGE_RATE, pitch=EDGE_PITCH,
+            boundary="WordBoundary",
+        )
+    except TypeError:  # pragma: no cover - edge-tts < 7 compatibility
+        communicate = edge_tts.Communicate(
+            script, EDGE_VOICE, rate=EDGE_RATE, pitch=EDGE_PITCH
+        )
+    with output.open("wb") as handle:
+        async for chunk in communicate.stream():
+            if chunk.get("type") == "audio":
+                handle.write(chunk.get("data", b""))
+            elif chunk.get("type") == "WordBoundary":
+                offset = float(chunk.get("offset", 0)) / 10_000_000
+                duration = float(chunk.get("duration", 0)) / 10_000_000
+                boundaries.append(
+                    {
+                        "word": str(chunk.get("text", "")),
+                        "start": round(offset, 3),
+                        "end": round(offset + duration, 3),
+                    }
+                )
+    return boundaries
+
+
+def _edge_fallback(script: str, destination: Path, config: Config) -> dict[str, Any]:
+    """Quota-blocked Gemini: synthesize with Edge only as a last resort."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    source = destination.with_suffix(".edge.mp3")
+    try:
+        boundaries = asyncio.run(_edge_stream(script, source))
+        if not source.exists() or source.stat().st_size < 1_000:
+            raise RuntimeError("edge-tts produced an empty audio file")
+        run_command(
+            [
+                config.ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
+                "-i", str(source), "-vn", "-ac", "1", "-ar", "24000",
+                "-c:a", "pcm_s16le", str(destination),
+            ],
+            timeout=180,
+        )
+    finally:
+        source.unlink(missing_ok=True)
+    log.warning("Gemini TTS unavailable — used edge-tts %s fallback", EDGE_VOICE)
+    return {
+        "path": destination,
+        "engine": "edge-tts",
+        "model": EDGE_VOICE,
+        "boundaries": boundaries,
+    }
+
+
+def synthesize_v2_voice(
+    script: str, destination: Path, config: Config = CFG
+) -> dict[str, Any]:
+    """Speak the exact script with Gemini 3.8 Flash TTS (Edge as last resort).
+
+    The returned dict always has ``path``, ``engine``, ``model`` and
+    ``boundaries``. Style directions are sent as ``speech_metadata`` only; the
+    transcript part is byte-for-byte the approved script.
+    """
+    script = " ".join(str(script or "").split())
+    if not script:
+        raise RuntimeError("Cannot synthesize an empty voiceover")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    key = _gemini_key(config)
+    errors: list[str] = []
+
+    if key:
+        timeout = max(45, int(getattr(config, "llm_timeout", 90) or 90))
+        headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
+        for model in GEMINI_TTS_MODELS:
+            for voice in GEMINI_VOICES:
+                try:
+                    response = requests.post(
+                        GEMINI_INTERACTIONS_URL,
+                        headers=headers,
+                        json=_interaction_payload(script, model, voice),
+                        timeout=timeout,
+                    )
+                except requests.RequestException as exc:
+                    errors.append(f"{model}/{voice}: {exc!r}")
+                    continue
+                if response.status_code >= 400:
+                    errors.append(f"{model}/{voice}: HTTP {response.status_code}")
+                    # A quota/model failure is terminal for that model.
+                    if response.status_code in (400, 401, 403, 404, 429):
+                        break
+                    continue
+                try:
+                    body = response.json()
+                except ValueError:
+                    errors.append(f"{model}/{voice}: non-JSON response")
+                    continue
+                audio = _extract_interaction_audio(body)
+                if audio is None:
+                    errors.append(f"{model}/{voice}: no audio in response")
+                    continue
+                _write_audio_bytes(audio, destination, config)
+                boundaries = _extract_interaction_boundaries(body)
+                log.info(
+                    "V2 voice: %s/%s, %.1f KB, %s boundaries",
+                    model, voice, destination.stat().st_size / 1024, len(boundaries),
+                )
+                return {
+                    "path": destination,
+                    "engine": "gemini",
+                    "model": model,
+                    "boundaries": boundaries,
+                }
+    else:
+        errors.append("GEMINI_API_KEY is not configured")
+
+    log.warning(
+        "Gemini 3.8 TTS failed (%s) — falling back to %s",
+        "; ".join(errors)[:300], EDGE_VOICE,
+    )
+    return _edge_fallback(script, destination, config)
+
+
+def _norm_word(value: Any) -> str:
+    """Normalize ASR/Hindi tokens without changing the displayed spelling."""
+    text = unicodedata.normalize("NFC", str(value or "")).lower()
+    return _PUNCT.sub("", text).strip()
+
+
+def _groq_words(audio_path: Path, config: Config) -> list[dict]:
+    """Ask Groq Whisper for literal word timestamps; return [] on any failure."""
+    key = _groq_key(config)
+    if not key or not audio_path.exists():
+        return []
+    timeout = max(60, int(getattr(config, "llm_timeout", 120) or 120))
+    try:
+        with audio_path.open("rb") as handle:
+            files = [
+                ("file", (audio_path.name, handle, "audio/wav")),
+                ("model", (None, GROQ_WHISPER_MODEL)),
+                ("language", (None, "hi")),
+                ("response_format", (None, "verbose_json")),
+                ("timestamp_granularities[]", (None, "word")),
+            ]
+            response = requests.post(
+                GROQ_TRANSCRIPTION_URL,
+                headers={"Authorization": f"Bearer {key}"},
+                files=files,
+                timeout=timeout,
+            )
+        if response.status_code >= 400:
+            log.warning("Groq Whisper HTTP %s", response.status_code)
+            return []
+        body = response.json()
+        words: list[dict] = []
+        for item in body.get("words") or []:
+            if not isinstance(item, dict):
+                continue
+            word = str(item.get("word") or "").strip()
+            if not word:
+                continue
+            words.append(
+                {
+                    "word": word,
+                    "start": round(float(item.get("start") or 0.0), 3),
+                    "end": round(float(item.get("end") or 0.0), 3),
+                }
+            )
+        return words
+    except (requests.RequestException, ValueError, TypeError, OSError) as exc:
+        log.warning("Groq Whisper alignment unavailable: %s", exc)
+        return []
+
+
+def _project_words(
+    tokens: list[str], timed: list[dict]
+) -> list[dict] | None:
+    """Project real timings onto the exact script tokens, preserving spelling.
+
+    Conjuncts are never split: tokens come from whitespace splitting of the
+    approved Devanagari script. Unmatched tokens borrow timing from their
+    nearest matched neighbours instead of receiving an even slice of the clip.
+    """
+    pool = [
+        (_norm_word(item.get("word")), float(item.get("start") or 0),
+         float(item.get("end") or 0))
+        for item in timed or []
+    ]
+    pool = [(name, start, end) for name, start, end in pool if name]
+    if not pool:
+        return None
+
+    assigned: list[dict | None] = [None] * len(tokens)
+    pointer = 0
+    matched = 0
+    for index, token in enumerate(tokens):
+        name = _norm_word(token)
+        if not name:
+            name = token
+        found = -1
+        for offset in range(-1, 4):
+            candidate = pointer + offset
+            if 0 <= candidate < len(pool) and (
+                name == pool[candidate][0]
+                or name in pool[candidate][0]
+                or pool[candidate][0] in name
+            ):
+                found = candidate
+                break
+        if found >= 0:
+            assigned[index] = {
+                "word": token,
+                "start": round(pool[found][1], 3),
+                "end": round(max(pool[found][1] + 0.02, pool[found][2]), 3),
+            }
+            pointer = found + 1
+            matched += 1
+    if matched < max(1, math.ceil(len(tokens) * 0.8)):
+        return None
+
+    for index, value in enumerate(assigned):
+        if value is not None:
+            continue
+        left = next((assigned[i] for i in range(index - 1, -1, -1) if assigned[i]), None)
+        right = next(
+            (assigned[i] for i in range(index + 1, len(assigned)) if assigned[i]), None
+        )
+        if left and right:
+            start = left["end"]
+            end = right["start"]
+            if end <= start:
+                start = left["end"]
+                end = start + 0.08
+        elif left:
+            start = left["end"]
+            end = start + 0.24
+        else:
+            end = right["start"]
+            start = max(0.0, end - 0.24)
+        assigned[index] = {
+            "word": tokens[index],
+            "start": round(start, 3),
+            "end": round(max(start + 0.02, end), 3),
+        }
+
+    result: list[dict] = []
+    previous = 0.0
+    for value in assigned:
+        assert value is not None
+        start = max(previous, value["start"])
+        end = max(start + 0.02, value["end"])
+        result.append({"word": value["word"], "start": round(start, 3), "end": round(end, 3)})
+        previous = end
+    return result
+
+
+def _has_real_timings(words: list[dict]) -> bool:
+    if not words:
+        return False
+    usable = sum(
+        1 for word in words
+        if float(word.get("end") or 0) > float(word.get("start") or 0) >= 0
+    )
+    return usable >= max(1, len(words) // 2)
+
+
+def align_words_v2(
+    audio_path: Path,
+    script: str,
+    config: Config = CFG,
+    boundaries: list[dict] | None = None,
+) -> list[dict]:
+    """Align word timings to the exact approved Devanagari script.
+
+    Groq Whisper verbose_json is primary. Edge WordBoundary data (captured
+    during an Edge TTS fallback) is the only fallback; without either source
+    this raises instead of inventing an evenly divided timeline.
+    """
+    tokens = str(script or "").split()
+    if not tokens:
+        raise RuntimeError("Cannot align an empty script")
+
+    whisper = _groq_words(audio_path, config)
+    words = _project_words(tokens, whisper)
+    if words and _has_real_timings(words):
+        return words
+
+    edge_words = [item for item in (boundaries or []) if isinstance(item, dict)]
+    words = _project_words(tokens, edge_words)
+    if words and _has_real_timings(words):
+        log.warning("Used Edge WordBoundary timings — Groq Whisper was unavailable")
+        return words
+    raise RuntimeError(
+        "Word alignment unavailable: Groq Whisper and Edge WordBoundary both failed"
+    )
+
+
+def _event_amplitude(kind: str, position: float, length: float) -> float:
+    """Deterministic pseudo-noise in [-1, 1] for procedural SFX."""
+    value = math.sin(position * 12.9898 + length * 78.233 + ord(kind[0]) * 3.7)
+    return (value * 43758.5453) % 1.0 * 2.0 - 1.0
+
+
+def _event_samples(kind: str, seconds: float) -> list[float]:
+    """Render one sparse, story-aware sound effect (no whoosh on every cut)."""
+    count = max(1, int(seconds * SAMPLE_RATE))
+    out: list[float] = []
+    for index in range(count):
+        t = index / float(SAMPLE_RATE)
+        if kind == "hook":  # low boom on the opening hook
+            value = math.sin(2 * math.pi * 54 * t) * math.exp(-7.0 * t)
+            value += 0.35 * math.sin(2 * math.pi * 82 * t) * math.exp(-10.0 * t)
+        elif kind == "clue":  # one soft reverse whoosh when a clue surfaces
+            envelope = min(1.0, t / max(0.01, seconds)) ** 2
+            noise = _event_amplitude("clue", index, seconds)
+            value = 0.55 * noise * envelope * math.exp(-1.5 * (1.0 - t / seconds))
+        elif kind == "problem":  # restrained pulse, two soft thumps
+            value = 0.0
+            for offset in (0.0, 0.19):
+                if t >= offset:
+                    local = t - offset
+                    value += 0.7 * math.sin(2 * math.pi * 61 * local) * math.exp(-13 * local)
+        elif kind == "reveal":  # short riser immediately before the reveal
+            sweep = 180.0 + 520.0 * (t / max(0.01, seconds))
+            value = 0.45 * math.sin(2 * math.pi * sweep * t) * (t / max(0.01, seconds))
+        else:  # clean chime/impact on payoff
+            value = 0.0
+            for frequency, weight in ((523.25, 1.0), (659.25, 0.45), (783.99, 0.28)):
+                value += weight * math.sin(2 * math.pi * frequency * t) * math.exp(-6.5 * t)
+        out.append(max(-1.0, min(1.0, value)))
+    return out
+
+
+_CUE_ALIASES = {
+    "boom": "hook", "whoosh": "clue", "pulse": "problem", "riser": "reveal", "chime": "payoff",
+    "hook": "hook", "open": "hook", "opening": "hook",
+    "clue": "clue", "evidence": "clue", "discovery": "clue",
+    "problem": "problem", "conflict": "problem", "tension": "problem",
+    "reveal": "reveal", "twist": "reveal", "turn": "reveal",
+    "payoff": "payoff", "end": "payoff", "resolution": "payoff",
+}
+_CUE_LENGTHS = {
+    "hook": 0.60, "clue": 0.50, "problem": 0.70,
+    "reveal": 0.50, "payoff": 0.85,
+}
+
+
+def _cue_events(cues: list[dict], words: list[dict], total: float) -> list[tuple[str, float]]:
+    """Map cue dictionaries to at most five sparse timed SFX events."""
+    if not words:
+        return []
+    anchors = {
+        "hook": float(words[0].get("start") or 0.0),
+        "clue": float(words[max(0, len(words) // 4)].get("start") or 0.0),
+        "problem": float(words[max(0, len(words) // 2)].get("start") or 0.0),
+        "reveal": float(words[max(0, (3 * len(words)) // 4)].get("start") or 0.0),
+        "payoff": float(words[-1].get("start") or 0.0),
+    }
+    if cues:
+        events: list[tuple[str, float]] = []
+        for cue in cues:
+            if not isinstance(cue, dict):
+                continue
+            raw = str(cue.get("kind") or cue.get("type") or cue.get("cue") or "").lower()
+            kind = next((canon for key, canon in _CUE_ALIASES.items() if key in raw), "")
+            if not kind:
+                continue
+            time_value = cue.get("time", cue.get("start", cue.get("at")))
+            try:
+                at = float(time_value) if time_value is not None else anchors[kind]
+            except (TypeError, ValueError):
+                at = anchors[kind]
+            events.append((kind, max(0.0, min(total - 0.2, at))))
+        # No repeated whoosh on every cut: keep one event per cue kind.
+        seen: set[str] = set()
+        return [event for event in events if not (event[0] in seen or seen.add(event[0]))][:5]
+    return [(kind, anchors[kind]) for kind in ("hook", "clue", "problem", "reveal", "payoff")]
+
+
+def _write_stems(
+    workdir: Path, total: float, words: list[dict], cues: list[dict]
+) -> tuple[Path, Path]:
+    """Write bounded-memory ambient music and sparse SFX WAV stems."""
+    workdir.mkdir(parents=True, exist_ok=True)
+    music_path = workdir / "music.wav"
+    fx_path = workdir / "fx.wav"
+    frames = int(total * SAMPLE_RATE)
+    fx = array("h", [0]) * frames
+    for kind, at in _cue_events(cues, words, total):
+        samples = _event_samples(kind, _CUE_LENGTHS[kind])
+        offset = int(at * SAMPLE_RATE)
+        for position, value in enumerate(samples):
+            index = offset + position
+            if index >= frames:
+                break
+            fx[index] = int(max(-32768, min(32767, fx[index] + value * 18000)))
+
+    chunk = 4096
+    with wave.open(str(music_path), "wb") as music, wave.open(str(fx_path), "wb") as sfx:
+        music.setnchannels(1)
+        music.setsampwidth(2)
+        music.setframerate(SAMPLE_RATE)
+        sfx.setnchannels(1)
+        sfx.setsampwidth(2)
+        sfx.setframerate(SAMPLE_RATE)
+        for start in range(0, frames, chunk):
+            stop = min(start + chunk, frames)
+            bed = array("h")
+            for index in range(start, stop):
+                t = index / float(SAMPLE_RATE)
+                fade = min(1.0, t / 1.2, max(0.0, (total - t) / 1.5))
+                tremolo = 0.72 + 0.28 * math.sin(2 * math.pi * 0.07 * t)
+                value = (
+                    0.30 * math.sin(2 * math.pi * 110.0 * t)
+                    + 0.18 * math.sin(2 * math.pi * 164.81 * t)
+                    + 0.10 * math.sin(2 * math.pi * 220.0 * t)
+                )
+                bed.append(int(max(-32768, min(32767, value * tremolo * fade * 15000))))
+            music.writeframes(bed.tobytes())
+            sfx.writeframes(fx[start:stop].tobytes())
+    return music_path, fx_path
+
+
+def build_audio_mix(
+    vo_path: Path,
+    words: list[dict],
+    cues: list[dict],
+    workdir: Path,
+    config: Config = CFG,
+) -> Path:
+    """Mix dry VO, ducked ambient bed and sparse SFX into ``audio_mix.wav``."""
+    workdir.mkdir(parents=True, exist_ok=True)
+    duration = probe_duration(vo_path, config)
+    if words:
+        duration = max(duration, float(words[-1].get("end") or 0))
+    total = round(max(6.0, min(58.0, duration + 0.40)), 3)
+    music_path, fx_path = _write_stems(workdir, total, words or [], cues or [])
+    destination = workdir / "audio_mix.wav"
+
+    voice_filter = (
+        "[0:a]highpass=f=80,"
+        "equalizer=f=260:t=q:w=1:g=-2,"
+        "equalizer=f=3200:t=q:w=1:g=2,"
+        "acompressor=threshold=0.10:ratio=3:attack=8:release=100:makeup=1.6,"
+        f"atrim=duration={total:.3f},aresample=48000,asplit=2[vo][sidechain]"
+    )
+    bed_filter = f"[1:a]atrim=duration={total:.3f},volume=-17dB,aresample=48000[bed]"
+    fx_filter = f"[2:a]atrim=duration={total:.3f},volume=-10dB,aresample=48000[sfx]"
+    duck_filter = (
+        "[bed][sidechain]sidechaincompress=threshold=0.03:ratio=6:attack=12:release=240[ducked]"
+    )
+    mix_filter = (
+        "[vo][ducked][sfx]amix=inputs=3:normalize=0,"
+        "loudnorm=I=-15:TP=-1.5:LRA=7,aresample=48000[aout]"
+    )
+    command = [
+        config.ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
+        "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1",
+        "-i", str(vo_path), "-i", str(music_path), "-i", str(fx_path),
+        "-filter_complex", ";".join(
+            (voice_filter, bed_filter, fx_filter, duck_filter, mix_filter)
+        ),
+        "-map", "[aout]", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "1",
+        str(destination),
+    ]
+    run_command(command, cwd=workdir, timeout=300)
+    if not destination.exists() or destination.stat().st_size < 10_000:
+        raise RuntimeError("FFmpeg did not produce a usable V2 audio mix")
+    log.info("V2 audio mix ready: %.2fs, %.1f KB", total, destination.stat().st_size / 1024)
+    return destination
+
+
+__all__ = [
+    "GEMINI_TTS_MODELS", "GROQ_WHISPER_MODEL", "VOICE_STYLE",
+    "synthesize_v2_voice", "align_words_v2", "build_audio_mix",
+]

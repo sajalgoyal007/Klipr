@@ -35,6 +35,13 @@ from studio_jobs import StudioJobs, progress
 
 log = logging.getLogger("klipr.api")
 
+V2_WRITER_MODEL = "gemini-3.5-flash-lite"
+V2_REVIEWER_MODEL = "openai/gpt-oss-120b"
+_V2_REVIEW_BLOCK = (
+    "V2 cinematic-story drafts are review-only; publishing stays paused until "
+    "visual quality is explicitly approved"
+)
+
 
 def public_payload(value):
     """Defense in depth: settings secrets never cross the HTTP boundary."""
@@ -44,6 +51,38 @@ def public_payload(value):
     if isinstance(value, list):
         return [public_payload(item) for item in value]
     return value
+
+
+def _draft_metadata(draft: dict[str, Any]) -> dict[str, Any]:
+    """Read V2 provenance from real columns or pre-v10 embedded tags."""
+    raw = draft.get("metadata")
+    metadata = dict(raw) if isinstance(raw, dict) else {}
+    for tag in draft.get("tags") or []:
+        text = str(tag)
+        if text.startswith("v2:") and "=" in text:
+            key, value = text[3:].split("=", 1)
+            metadata.setdefault(key.strip(), value.strip())
+    return metadata
+
+
+def _is_v2_draft(draft: dict[str, Any]) -> bool:
+    metadata = _draft_metadata(draft)
+    return (
+        str(draft.get("video_mode") or "").lower() == "cinematic_story"
+        or str(metadata.get("pipeline") or metadata.get("v2_pipeline") or "").lower()
+        == "cinematic_story"
+        or any(str(tag) in {"v2", "cinematic_story"} for tag in draft.get("tags") or [])
+    )
+
+
+def _is_review_only(draft: dict[str, Any]) -> bool:
+    metadata = _draft_metadata(draft)
+    return (
+        str(draft.get("status") or "").lower() == "review"
+        or str(metadata.get("status") or "").lower() == "review"
+        or metadata.get("review_required") is True
+        or any(str(tag) == "review_required" for tag in draft.get("tags") or [])
+    )
 
 
 class StudioService:
@@ -108,6 +147,10 @@ class StudioService:
             "draft_status": draft.get("status"), "mp4_path": draft.get("mp4_path"),
             "video_url": draft.get("video_url"), "title": draft.get("title"),
         }
+        if _is_v2_draft(draft) or _is_review_only(draft):
+            result["metadata"] = draft.get("metadata") or {}
+            result["publish"] = {"published": False, "reason": _V2_REVIEW_BLOCK}
+            return result
         # Optional auto-publish when enabled by DB setting or env.
         try:
             settings = db.get_settings()
@@ -206,6 +249,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             return {
                 "status": "ok",
                 "service": "klipr",
+                "pipeline": "cinematic_story_v2",
+                "v2_auto_publish": False,
                 "busy": self.server.job_lock.locked(),
                 "job": self.server.jobs.snapshot(),
                 "next_run_at": self.server.next_run_at,

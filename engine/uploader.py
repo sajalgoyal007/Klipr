@@ -62,6 +62,9 @@ def _video_bytes(db: Database, draft: dict[str, Any]) -> bytes:
 
 
 def publish_draft(db: Database, draft: dict[str, Any]) -> dict[str, Any]:
+    from api_server import _is_v2_draft, _is_review_only
+    if _is_v2_draft(draft) or _is_review_only(draft):
+        return {"published": False, "reason": "V2 visual review required"}
     settings = db.get_settings()
     # auto_publish can be controlled by DB setting or env.
     auto_publish = settings.get("auto_publish", CFG.autopilot_auto_publish) is True

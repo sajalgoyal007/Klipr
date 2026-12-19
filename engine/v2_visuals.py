@@ -1,0 +1,417 @@
+"""V2 scene visuals: Cloudflare FLUX.2 Klein, sequential and 512 MB-safe.
+
+Only authenticated Cloudflare Workers AI endpoints are used. There is no
+Hugging Face route and no anonymous queue in this module. One scene plate is
+generated at a time; the first plate supplies a 448x448 subject reference for
+the remaining shots so the story reads as one film.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import io
+import json
+import logging
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+import requests
+from PIL import Image
+
+from config import CFG, Config
+
+log = logging.getLogger("klipr.v2_visuals")
+
+KLEIN_MODEL = "@cf/black-forest-labs/flux-2-klein-4b"
+SCHNELL_MODEL = "@cf/black-forest-labs/flux-1-schnell"
+_FLUX_BASE = "https://api.cloudflare.com/client/v4/accounts"
+_CF_TIMEOUT = 90
+
+# Shared art direction. The lower third stays deliberately quiet so burned-in
+# Devanagari captions never fight the picture.
+_NEGATIVE = (
+    "no text, no letters, no words, no typography, no UI, no interface, "
+    "no charts, no graphs, no logos, no watermark, no subtitles, no captions"
+)
+_LOWER_THIRD = "quiet uncluttered lower third reserved for captions"
+
+_STYLE_MYSTERY = (
+    "dark cinematic Indian mystery, moody night light, deep shadows, restrained "
+    "teal and amber palette, grounded realistic Indian locations, 35mm film grain"
+)
+_STYLE_FOLKLORE = (
+    "hand-painted Indian folklore, traditional miniature-inspired brushwork, warm "
+    "earth pigments and faded gold, gentle painterly texture, storybook atmosphere"
+)
+_STYLE_DOCUMENTARY = (
+    "documentary historical illustration, restrained editorial watercolour, muted "
+    "sepia and slate tones, factual period detail, archival newsprint texture"
+)
+
+# Style selection is keyed on the story kind carried by the shots (or the idea
+# packed into them). Longer, more specific terms are checked first.
+_STYLE_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (
+        ("folklore", "folk tale", "fairytale", "fairy tale", "myth", "legend",
+         "katha", "puppet", "storybook", "animated_2d", "devotional"),
+        "hand-painted Indian folklore",
+    ),
+    (
+        ("documentary", "historical", "history", "real event", "isro", "space",
+         "science", "archaeology", "astronomy", "biography", "strange history"),
+        "documentary historical illustration",
+    ),
+    (
+        ("mystery", "cold case", "psychological", "crime", "unexplained",
+         "thriller", "cinematic", "tech"),
+        "dark cinematic Indian mystery",
+    ),
+)
+_STYLE_TEXT = {
+    "hand-painted Indian folklore": _STYLE_FOLKLORE,
+    "documentary historical illustration": _STYLE_DOCUMENTARY,
+    "dark cinematic Indian mystery": _STYLE_MYSTERY,
+}
+
+_PROMPT_FIELDS = (
+    "visual_prompt", "image_prompt", "scene_prompt", "prompt", "keywords",
+    "visual", "caption", "text", "title",
+)
+
+
+def _cf_value(name: str, config: Config) -> str:
+    """Read a Cloudflare credential from the config, then the environment."""
+    value = str(getattr(config, name, "") or "").strip()
+    return value or str(os.getenv(name.upper(), "") or "").strip()
+
+
+def _flux_url(model: str, config: Config = CFG) -> str:
+    """Authenticated Cloudflare Workers AI URL for one FLUX model."""
+    account = _cf_value("cf_account_id", config)
+    return f"{_FLUX_BASE}/{account}/ai/run/{model}"
+
+
+def _normalize_reference(reference_bytes: bytes | None) -> bytes | None:
+    """Downscale an image to at most 512x512 before attaching it as a reference."""
+    if not reference_bytes:
+        return None
+    try:
+        with Image.open(io.BytesIO(reference_bytes)) as image:
+            image.load()
+            image.thumbnail((512, 512), Image.Resampling.LANCZOS)
+            buffer = io.BytesIO()
+            image.convert("RGB").save(buffer, format="PNG")
+            return buffer.getvalue()
+    except Exception as exc:  # a bad reference must not abort the whole story
+        log.warning("Could not normalize FLUX reference image (%s)", exc)
+        return bytes(reference_bytes)[: 512 * 512 * 4]
+
+
+def build_flux_multipart(
+    prompt: str,
+    width: int = 864,
+    height: int = 1536,
+    seed: int | None = None,
+    reference_bytes: bytes | None = None,
+) -> tuple[dict, dict]:
+    """Build ``(files, headers)`` for a Cloudflare FLUX multipart POST.
+
+    Text fields use ``(None, value)`` tuples so ``requests`` sends them as plain
+    form fields, and the optional reference is a 512x512-capped PNG part named
+    ``input_image_0``. ``steps`` is deliberately never sent: FLUX.2 Klein picks
+    its own schedule and rejects the old Schnell parameter.
+    """
+    token = _cf_value("cf_api_token", CFG)
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json, image/png",
+    }
+    files: dict[str, Any] = {
+        "prompt": (None, str(prompt)),
+        "width": (None, str(int(width))),
+        "height": (None, str(int(height))),
+    }
+    if seed is not None:
+        files["seed"] = (None, str(int(seed)))
+    reference = _normalize_reference(reference_bytes)
+    if reference is not None:
+        files["input_image_0"] = ("reference.png", reference, "image/png")
+    return files, headers
+
+
+def _decode_base64_image(value: Any) -> bytes | None:
+    """Decode one base64 payload, tolerating data URIs and nested dicts."""
+    if isinstance(value, dict):
+        for key in ("data", "image", "bytes", "bytesBase64Encoded"):
+            if key in value:
+                decoded = _decode_base64_image(value[key])
+                if decoded:
+                    return decoded
+        return None
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if not raw:
+        return None
+    if "," in raw and raw.lower().startswith("data:"):
+        raw = raw.split(",", 1)[1]
+    raw = "".join(raw.split())
+    if len(raw) < 64:
+        return None
+    try:
+        decoded = base64.b64decode(raw, validate=False)
+    except (ValueError, TypeError, binascii.Error):
+        return None
+    return decoded or None
+
+
+def _find_image(node: Any, depth: int = 0) -> bytes | None:
+    """Recursively find an image in a Cloudflare JSON response."""
+    if depth > 8:
+        return None
+    if isinstance(node, dict):
+        # Cloudflare's documented shape is result.image; try it first.
+        for key in ("image", "data", "output", "bytesBase64Encoded", "result"):
+            if key in node:
+                decoded = _decode_base64_image(node[key])
+                if decoded:
+                    return decoded
+        for value in node.values():
+            decoded = _find_image(value, depth + 1)
+            if decoded:
+                return decoded
+    elif isinstance(node, list):
+        for value in node:
+            decoded = _find_image(value, depth + 1)
+            if decoded:
+                return decoded
+    elif isinstance(node, str):
+        return _decode_base64_image(node)
+    return None
+
+
+def extract_image_bytes(response: Any) -> bytes:
+    """Return image bytes from a binary response or a JSON ``result.image``.
+
+    Raises ``ValueError`` when the response carries no usable image, so callers
+    can fall back to the Schnell model instead of saving an error body.
+    """
+    content = getattr(response, "content", b"") or b""
+    headers = getattr(response, "headers", {}) or {}
+    content_type = str(headers.get("content-type", "") if hasattr(headers, "get") else "")
+    magic = bytes(content[:12])
+    is_binary = (
+        content_type.lower().startswith("image/")
+        or magic.startswith(b"\x89PNG")
+        or magic.startswith(b"\xff\xd8\xff")
+        or magic.startswith(b"RIFF")
+        or magic.startswith(b"UklGR")  # base64-encoded WebP, handled below
+    )
+    if is_binary and len(content) > 1_000:
+        return bytes(content)
+
+    body: Any = None
+    if hasattr(response, "json"):
+        try:
+            body = response.json()
+        except (ValueError, TypeError):
+            body = None
+    if body is None and content:
+        try:
+            body = json.loads(bytes(content).decode("utf-8", errors="replace"))
+        except (ValueError, UnicodeDecodeError):
+            body = None
+
+    image = _find_image(body)
+    if image is None and isinstance(content, str):
+        image = _decode_base64_image(content)
+    if image is None or len(image) < 1_000:
+        raise ValueError("Cloudflare FLUX response contained no image data")
+    return image
+
+
+def _style_bible(shots: list[dict], workdir: Path) -> tuple[str, str]:
+    """Pick and persist one art-direction bible for the whole story."""
+    bible_path = workdir / "style_bible.txt"
+    if bible_path.exists():
+        raw = bible_path.read_text(encoding="utf-8", errors="replace").split("\n", 1)
+        name = raw[0].strip() if raw else ""
+        text = raw[1].strip() if len(raw) > 1 else ""
+        if name in _STYLE_TEXT and text:
+            return name, text
+
+    haystacks: list[str] = []
+    for shot in shots or []:
+        if not isinstance(shot, dict):
+            continue
+        parts = (
+            shot.get("kind"), shot.get("story_kind"), shot.get("style"),
+            shot.get("genre"), shot.get("niche"), shot.get("topic"),
+            shot.get("title"),
+        )
+        haystacks.append(" ".join(str(part or "") for part in parts).lower())
+    haystack = " ".join(haystacks)
+
+    name = "dark cinematic Indian mystery"
+    for terms, candidate in _STYLE_RULES:
+        if any(term in haystack for term in terms):
+            name = candidate
+            break
+    text = (
+        f"{_STYLE_TEXT[name]}. Consistent characters, wardrobe and locations "
+        f"across all shots. {_LOWER_THIRD}. {_NEGATIVE}."
+    )
+    bible_path.write_text(f"{name}\n{text}\n", encoding="utf-8")
+    return name, text
+
+
+def _shot_prompt(shot: dict, index: int, style_text: str) -> str:
+    """Compose an English image prompt without leaking narration style cues."""
+    base = ""
+    for field in _PROMPT_FIELDS:
+        value = str(shot.get(field) or "").strip()
+        if value:
+            base = value
+            break
+    # Script text is Devanagari; the image model needs the English visual brief.
+    base = re.sub(r"[\u0900-\u097f]", " ", base)
+    base = re.sub(r"[\"'`\\]", "", base)
+    base = " ".join(base.split())[:420]
+    if not base:
+        base = f"Indian story scene {index + 1}, cinematic composition"
+    return f"{base}. {style_text}. {_LOWER_THIRD}. {_NEGATIVE}."
+
+
+def _shot_seed(shot: dict, index: int) -> int:
+    try:
+        value = int(shot.get("seed") or 0)
+    except (TypeError, ValueError):
+        value = 0
+    return value if value > 0 else 6200 + index * 137
+
+
+def _generate_one(
+    prompt: str, seed: int, reference_bytes: bytes | None, config: Config
+) -> tuple[bytes, str]:
+    """Generate one plate on Klein, falling back to Schnell on any error."""
+    account = _cf_value("cf_account_id", config)
+    token = _cf_value("cf_api_token", config)
+    if not account or not token:
+        raise RuntimeError(
+            "Cloudflare FLUX needs CF_ACCOUNT_ID and CF_API_TOKEN in engine/.env"
+        )
+    timeout = max(30, int(getattr(config, "web_ai_timeout", 90) or 90))
+    errors: list[str] = []
+    for model in (KLEIN_MODEL, SCHNELL_MODEL):
+        files, _headers = build_flux_multipart(
+            prompt, width=864, height=1536, seed=seed, reference_bytes=reference_bytes
+        )
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json, image/png",
+        }
+        try:
+            response = requests.post(
+                _flux_url(model, config), headers=headers, timeout=timeout,
+                **({"files": files} if model == KLEIN_MODEL else {"json": {
+                    "prompt": prompt, "width": 864, "height": 1536, "seed": seed}})
+            )
+        except requests.RequestException as exc:
+            errors.append(f"{model}: {type(exc).__name__}")
+            continue
+        if response.status_code >= 400:
+            errors.append(f"{model}: HTTP {response.status_code}")
+            continue
+        try:
+            return extract_image_bytes(response), model
+        except ValueError as exc:
+            errors.append(f"{model}: {exc}")
+    raise RuntimeError("Cloudflare FLUX failed for scene: " + "; ".join(errors)[:400])
+
+
+def _save_scene(payload: bytes, workdir: Path, index: int) -> Path:
+    """Validate and persist one generated plate with the right suffix."""
+    prefix = bytes(payload[:12])
+    suffix = (
+        ".png" if prefix.startswith(b"\x89PNG")
+        else ".webp" if payload[:4] == b"RIFF" and payload[8:12] == b"WEBP"
+        else ".jpg"
+    )
+    target = workdir / f"scene_{index + 1:02d}{suffix}"
+    try:
+        with Image.open(io.BytesIO(payload)) as probe:
+            probe.verify()
+    except Exception as exc:
+        raise RuntimeError(f"FLUX returned an unreadable image for scene {index + 1}: {exc}")
+    target.write_bytes(payload)
+    return target
+
+
+def _save_reference(image_path: Path, destination: Path) -> None:
+    """Crop a 448x448 square around the main subject and save it as PNG."""
+    with Image.open(image_path) as image:
+        image.load()
+        width, height = image.size
+        side = min(width, height)
+        left = max(0, (width - side) // 2)
+        # The subject normally sits in the upper half of a 9:16 plate.
+        top = max(0, min(height - side, int(height * 0.20)))
+        crop = image.crop((left, top, left + side, top + side))
+        crop = crop.convert("RGB").resize((448, 448), Image.Resampling.LANCZOS)
+        crop.save(destination, format="PNG")
+        crop.close()
+
+
+def generate_scene_images(
+    shots: list[dict], workdir: Path, config: Config = CFG
+) -> tuple[list[Path], str]:
+    """Generate one FLUX plate per shot, sequentially, with a shared subject ref.
+
+    Shot 1 is generated first and its 448x448 subject crop is passed as
+    ``input_image_0`` for every later shot. Only authenticated Cloudflare
+    endpoints are contacted; a failed Klein call retries the same shot on
+    Schnell before the whole step is declared failed.
+    """
+    workdir.mkdir(parents=True, exist_ok=True)
+    shots = [shot if isinstance(shot, dict) else {} for shot in (shots or [])]
+    if not shots:
+        return [], "v2_visuals: no shots, no images generated"
+
+    style_name, style_text = _style_bible(shots, workdir)
+    reference_path = workdir / "reference_subject.png"
+    images: list[Path] = []
+    engines: list[str] = []
+
+    for index, shot in enumerate(shots):
+        prompt = _shot_prompt(shot, index, style_text)
+        reference_bytes = (
+            reference_path.read_bytes()
+            if index > 0 and reference_path.exists() else None
+        )
+        payload, model = _generate_one(
+            prompt, _shot_seed(shot, index), reference_bytes, config
+        )
+        image_path = _save_scene(payload, workdir, index)
+        images.append(image_path)
+        engines.append("flux-2-klein-4b" if "klein" in model else "flux-1-schnell")
+        if index == 0:
+            _save_reference(image_path, reference_path)
+        log.info("V2 scene %s generated with %s", index + 1, model)
+
+    summary = (
+        f"v2_visuals: {len(images)} sequential Cloudflare FLUX plates, "
+        f"style={style_name}, models={','.join(sorted(set(engines)))}, "
+        f"klein={engines.count('flux-2-klein-4b')}, "
+        f"schnell_fallback={engines.count('flux-1-schnell')}, "
+        f"reference=448x448 from shot 1"
+    )
+    return images, summary
+
+
+__all__ = [
+    "KLEIN_MODEL", "SCHNELL_MODEL", "build_flux_multipart",
+    "extract_image_bytes", "generate_scene_images",
+]
