@@ -290,19 +290,20 @@ def _packet_from_entry(entry: dict, *, fetch: bool = True) -> dict:
 
     # Curated story-bank facts always win over text scraped from the page.
     facts: list[dict] = []
-    curated = entry.get("facts") if entry.get("source_type") == "story_bank" else []
+    curated = entry.get("facts")
     for index, item in enumerate(list(curated or [])[:4]):
         statement = item.get("statement") if isinstance(item, dict) else item
         fact_url = _safe_url(item.get("source_url")) if isinstance(item, dict) else source_url
         fact_url = fact_url or source_url
         if fetch and fact_url != source_url:
             try:
-                extra = _clean_text(_get(fact_url), _MAX_EXCERPT)
+                _clean_text(_get(fact_url), _MAX_EXCERPT)
             except Exception:
-                continue
-            if not extra:
-                continue
-        fact = _fact(statement, fact_url, f"{prefix}-{index + 1:02d}")
+                # Curated facts are already verified when the bank is built;
+                # a blocked secondary page must not erase the sourced claim.
+                pass
+        supplied_id = item.get("fact_id") if isinstance(item, dict) else None
+        fact = _fact(statement, fact_url, str(supplied_id or f"{prefix}-{index + 1:02d}"))
         if fact["statement"]:
             facts.append(fact)
     if not facts:

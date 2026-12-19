@@ -3436,13 +3436,23 @@ def _gemini_native_json(
             "thinkingConfig": {"thinking_level": "minimal"},
         },
     }
-    response = requests.post(
-        V2_GEMINI_URL, headers=headers, json=payload, timeout=config.llm_timeout
-    )
-    status = _v2_status(response)
-    if status >= 400:
-        raise RuntimeError(f"Gemini V2 writer returned HTTP {status}")
-    return _extract_json(_v2_response_text(response.json(), "gemini"))
+    for attempt in range(3):
+        response = requests.post(
+            V2_GEMINI_URL, headers=headers, json=payload, timeout=config.llm_timeout
+        )
+        status = _v2_status(response)
+        if status in _V2_RETRYABLE_STATUSES and attempt < 2:
+            time.sleep(_v2_retry_delay(response, attempt))
+            continue
+        if status >= 400:
+            raise RuntimeError(f"Gemini V2 writer returned HTTP {status}")
+        try:
+            return _extract_json(_v2_response_text(response.json(), "gemini"))
+        except ValueError:
+            if attempt < 2:
+                continue
+            raise
+    raise RuntimeError("Gemini V2 writer did not return a result")
 
 
 def _groq_v2_chat(
@@ -3467,7 +3477,6 @@ def _groq_v2_chat(
     payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
-        "temperature": temperature,
         "max_tokens": max_tokens,
         "response_format": {"type": "json_object"},
     }
@@ -3488,13 +3497,22 @@ def _groq_v2_chat(
                     f"Groq returned HTTP {status} after {attempt + 1} attempts",
                     status=status,
                 )
-            if status == 400 and schema is not None and "response_format" in payload:
+            if status == 400 and "response_format" in payload:
                 payload = dict(payload)
                 payload.pop("response_format", None)
                 continue
             if status >= 400:
                 raise RuntimeError(f"Groq returned HTTP {status}")
-            return _extract_json(_v2_response_text(response.json(), "groq"))
+            try:
+                return _extract_json(_v2_response_text(response.json(), "groq"))
+            except ValueError:
+                # gpt-oss occasionally wraps the JSON in reasoning prose. One
+                # unformatted retry is the only parse repair we allow.
+                if "response_format" not in payload:
+                    raise
+                payload = dict(payload)
+                payload.pop("response_format", None)
+                continue
     raise RuntimeError("Groq V2 call did not return a result")
 
 
@@ -3523,7 +3541,7 @@ def _cloudflare_v2_chat(
 
 V2_WRITER_SYSTEM_PROMPT = """You are the V2 cinematic-story writer for Klipr.
 
-Write ONE self-contained cinematic micro-story in natural, spoken bolchal North Indian Hindi, written entirely in Devanagari script. It runs about 35 seconds when spoken: exactly 72–84 spoken words across exactly 6 shots.
+Write ONE self-contained cinematic micro-story in natural, spoken bolchal North Indian Hindi, written entirely in Devanagari script. It runs about 35 seconds when spoken: exactly 72–84 spoken Devanagari words across exactly 6 shots. Budget each shot at 11–14 words; never exceed 84 words in total.
 
 NON-NEGOTIABLE STORY RULES:
 - The first 3 seconds must be a strong VISUAL CONTRADICTION hook: two things that cannot both be true, seen in one frame. Never open with "क्या आप जानते हैं" and never open with "दोस्तों". No warm-up, no rhetorical question, no "इस वीडियो में".
@@ -3538,7 +3556,7 @@ Return STRICT JSON with exactly this shape:
   "title": "short punchy Devanagari Hindi title ending with #Shorts",
   "description": "one Devanagari Hindi sentence plus three English hashtags",
   "tags": ["8 to 12 lowercase English tags"],
-  "script": "the full 72–84 word Devanagari Hindi narration",
+  "script": "the full 72–84 word Devanagari Hindi narration, byte-for-byte the six scene texts joined with single spaces",
   "scenes": [
     {
       "text": "Devanagari Hindi spoken lines for this shot",
@@ -3552,7 +3570,7 @@ Return STRICT JSON with exactly this shape:
 
 "motion" must be exactly one of: punch_in | detail_crop | pull_out | reveal.
 "sfx_cue" must be exactly one of: boom | whoosh | pulse | riser | chime.
-Exactly six scenes. The six scene texts joined must equal the script."""
+Exactly six scenes, each 11–14 words. Total must be 72–84 words. The six scene texts joined with single spaces must equal the script exactly."""
 
 V2_QA_SYSTEM_PROMPT = """You are Klipr's strict independent V2 QA reviewer. You did not write this script. Judge it coldly against the supplied fact packet and return STRICT JSON only.
 
@@ -3636,6 +3654,8 @@ def _v2_writer_prompt(
         f"{_v2_fact_text(fact_packet)}\n\n"
         f"WINNING HOOK PATTERNS (study, do not copy):\n{hooks}\n\n"
         f"AVOID THESE ANGLES:\n{avoid}\n\n"
+        "WORD BUDGET: 72–84 Devanagari words total, 11–14 per shot. "
+        "The script must equal the six scene texts joined with single spaces.\n"
         "Write the approved six-shot V2 package now. Return JSON only."
     )
     if feedback:
@@ -4053,6 +4073,70 @@ def _validate_v2_package(package: dict[str, Any], fact_packet: dict[str, Any]) -
     return package
 
 
+def _v2_script_word_count(package: dict[str, Any]) -> int:
+    script = str(package.get("script") or "") if isinstance(package, dict) else ""
+    return len([word for word in script.split() if _DEVANAGARI_RE.search(word)])
+
+
+_V2_WORD_REPAIR_SYSTEM_PROMPT = """You are a Hindi copy editor for Klipr.
+Return STRICT JSON only: {"texts":["...","...","...","...","...","..."]}.
+Rewrite the six supplied Devanagari Hindi scene texts so every text has EXACTLY 13 Devanagari words (78 total). Keep the same story order, the same facts, the same claim citations and the opening contradiction. Add no numbers, dates or facts. No English or romanization."""
+
+
+def _v2_repair_word_count(
+    package: dict[str, Any], config: Config, feedback: str | None
+) -> dict[str, Any]:
+    """Ask the approved writer to re-budget its own six texts to exactly 78 words."""
+    scenes = package.get("scenes") or []
+    prompt = (
+        "CURRENT SIX SCENE TEXTS (in order):\n"
+        + "\n".join(
+            f"{index + 1}. {str(scene.get('text') or '')} "
+            f"[claims: {', '.join(_v2_scene_claim_ids(scene)) or 'none'}]"
+            for index, scene in enumerate(scenes)
+            if isinstance(scene, dict)
+        )
+        + "\n\nEach returned text must be EXACTLY 13 Devanagari words. "
+        "Keep the meaning and claim IDs unchanged. Return only the JSON object."
+    )
+    if feedback:
+        prompt += "\nStrict QA also said: " + truncate(str(feedback), 500)
+
+    data: dict[str, Any] | None = None
+    if _clean_value(getattr(config, "gemini_api_key", "")):
+        try:
+            data = _gemini_native_json(_V2_WORD_REPAIR_SYSTEM_PROMPT, prompt, config)
+        except Exception as exc:
+            log.warning("V2 word-count repair on Gemini failed (%s)", exc)
+    if data is None and _clean_value(getattr(config, "groq_api_key", "")):
+        try:
+            data = _groq_v2_chat(
+                [
+                    {"role": "system", "content": _V2_WORD_REPAIR_SYSTEM_PROMPT},
+                    {"role": "user", "content": prompt},
+                ],
+                config,
+                max_tokens=1800,
+            )
+        except Exception as exc:
+            log.warning("V2 word-count repair on Groq failed (%s)", exc)
+    if not isinstance(data, dict) or not isinstance(data.get("texts"), list):
+        raise RuntimeError("V2 word-count repair returned no texts")
+
+    texts = [" ".join(str(value or "").split()) for value in data["texts"][:6]]
+    if len(texts) != 6 or any(not text for text in texts):
+        raise RuntimeError("V2 word-count repair did not return six texts")
+    fixed = dict(package)
+    fixed_scenes = []
+    for scene, text in zip(scenes, texts):
+        item = dict(scene)
+        item["text"] = text
+        fixed_scenes.append(item)
+    fixed["scenes"] = fixed_scenes
+    fixed["script"] = " ".join(texts)
+    return fixed
+
+
 def generate_v2_package(
     idea: dict[str, Any],
     fact_packet: dict[str, Any],
@@ -4064,47 +4148,67 @@ def generate_v2_package(
     """Write a grounded V2 cinematic script. No template writer is ever used."""
     idea = idea if isinstance(idea, dict) else {}
     fact_packet = fact_packet if isinstance(fact_packet, dict) else {}
-    prompt = _v2_writer_prompt(idea, fact_packet, niche or "general", brain_context, feedback)
-    data: dict[str, Any] | None = None
-    writer_model = ""
-    failures: list[str] = []
 
-    if _clean_value(getattr(config, "gemini_api_key", "")):
-        try:
-            data = _gemini_native_json(V2_WRITER_SYSTEM_PROMPT, prompt, config)
-            writer_model = V2_WRITER_MODEL
-        except Exception as exc:
-            failures.append(f"Gemini writer failed: {exc}")
-            log.warning("V2 Gemini writer failed (%s) — trying approved Groq writer", exc)
-    else:
-        failures.append("Gemini writer unavailable (no key)")
+    def write(writer_feedback: str | None) -> tuple[dict[str, Any], str]:
+        prompt = _v2_writer_prompt(
+            idea, fact_packet, niche or "general", brain_context, writer_feedback
+        )
+        data: dict[str, Any] | None = None
+        model = ""
+        failures: list[str] = []
+        if _clean_value(getattr(config, "gemini_api_key", "")):
+            try:
+                data = _gemini_native_json(V2_WRITER_SYSTEM_PROMPT, prompt, config)
+                model = V2_WRITER_MODEL
+            except Exception as exc:
+                failures.append(f"Gemini writer failed: {exc}")
+                log.warning("V2 Gemini writer failed (%s) — trying approved Groq writer", exc)
+        else:
+            failures.append("Gemini writer unavailable (no key)")
 
-    if data is None:
-        if not _clean_value(getattr(config, "groq_api_key", "")):
-            raise RuntimeError(
-                "V2 writer unavailable: no approved script writer configured — "
-                + " | ".join(failures)
-            )
-        try:
-            data = _groq_v2_chat(
-                [
-                    {"role": "system", "content": V2_WRITER_SYSTEM_PROMPT},
-                    {"role": "user", "content": prompt},
-                ],
-                config,
-                model=V2_REVIEWER_MODEL,
-                temperature=0.4,
-                max_tokens=2400,
-            )
-            writer_model = V2_REVIEWER_MODEL
-        except Exception as exc:
-            raise RuntimeError(
-                f"V2 writer unavailable: Gemini and approved Groq writer both failed ({exc})"
-            ) from exc
+        if data is None:
+            if not _clean_value(getattr(config, "groq_api_key", "")):
+                raise RuntimeError(
+                    "V2 writer unavailable: no approved script writer configured — "
+                    + " | ".join(failures)
+                )
+            try:
+                data = _groq_v2_chat(
+                    [
+                        {"role": "system", "content": V2_WRITER_SYSTEM_PROMPT},
+                        {"role": "user", "content": prompt},
+                    ],
+                    config,
+                    model=V2_REVIEWER_MODEL,
+                    max_tokens=2400,
+                )
+                model = V2_REVIEWER_MODEL
+            except Exception as exc:
+                raise RuntimeError(
+                    f"V2 writer unavailable: Gemini and approved Groq writer both failed ({exc})"
+                ) from exc
+        return data, model
 
+    data, writer_model = write(feedback)
     package = _v2_normalize(data, idea, fact_packet)
     package["writer_model"] = writer_model
-    return _validate_v2_package(package, fact_packet)
+    try:
+        return _validate_v2_package(package, fact_packet)
+    except ValueError as exc:
+        if "word count" not in str(exc):
+            raise
+        count = _v2_script_word_count(package)
+        repair = (
+            f"Previous draft had {count} Devanagari words; the required range is "
+            "72–84 (target 78). Keep all six scenes, the same approved claim IDs "
+            "and the same story, but rewrite every scene text to land on exactly "
+            "78 words total. The script must equal the six scene texts joined "
+            "with single spaces."
+        )
+        combined = f"{truncate(str(feedback), 600)} {repair}" if feedback else repair
+        package = _v2_repair_word_count(package, config, combined)
+        package["writer_model"] = writer_model
+        return _validate_v2_package(package, fact_packet)
 
 
 def _v2_qa_pending() -> dict[str, Any]:
@@ -4201,7 +4305,8 @@ def score_v2_quality(
         except _GroqUnavailable as exc:
             log.warning("V2 Groq QA unavailable (%s) — trying approved Cloudflare backup", exc)
         except Exception as exc:
-            log.warning("V2 Groq QA failed (%s) — trying approved Cloudflare backup", exc)
+            log.warning("V2 Groq QA failed (%s) — no heuristic fallback", exc)
+            return _v2_qa_pending()
     else:
         # The backup is allowed only after an actual Groq 429/503, not when
         # Groq was never configured in the first place.

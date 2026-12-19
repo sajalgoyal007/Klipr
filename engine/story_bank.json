@@ -6,9 +6,9 @@
     "source_url": "https://www.isro.gov.in/APPLE.html",
     "summary": "APPLE was ISRO's first indigenous experimental communication satellite. A bullock cart provided a non-magnetic setting for an antenna test before launch.",
     "facts": [
-      "APPLE stood for Ariane Passenger PayLoad Experiment and was India's first experimental geostationary communication satellite.",
-      "ISRO launched APPLE on 19 June 1981 aboard an Ariane rocket from Kourou.",
-      {"statement": "Engineers placed APPLE on a bullock cart in an open field to provide a non-magnetic environment for an antenna test after problems with its telemetry, tracking and control links.", "source_url": "https://www.hindustantimes.com/india-news/before-india-space-milestone-isro-had-to-put-a-673kg-satellite-on-a-bullock-cart-101781929429273.html"}
+      {"fact_id": "apple-bank-indigenous", "statement": "APPLE stood for Ariane Passenger PayLoad Experiment and was India's first experimental geostationary communication satellite."},
+      {"fact_id": "apple-bank-launch", "statement": "ISRO launched APPLE on 19 June 1981 aboard an Ariane rocket from Kourou."},
+      {"fact_id": "apple-bank-bullock-cart", "statement": "Engineers placed APPLE on a bullock cart in an open field to provide a non-magnetic environment for an antenna test after problems with its telemetry, tracking and control links.", "source_url": "https://www.hindustantimes.com/india-news/before-india-space-milestone-isro-had-to-put-a-673kg-satellite-on-a-bullock-cart-101781929429273.html"}
     ]
   },
   {

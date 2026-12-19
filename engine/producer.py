@@ -34,7 +34,7 @@ from urllib.parse import urlparse
 from animator import scene_durations
 from brain import Brain, infer_niche, topic_hash
 from captions import align_words
-from cloud_scout import retrieve_fact_packet
+from cloud_scout import load_story_bank, retrieve_fact_packet
 from config import CFG, Config
 from controller import QAController
 from db import Database, next_posting_slot
@@ -172,13 +172,47 @@ def _v2_fact_packet(idea: dict[str, Any]) -> dict[str, Any]:
             "source_url": metadata.get("source_url") or packet.get("source_url") or idea.get("source_url")})
     if not isinstance(packet, dict) or not packet.get("facts") or not packet.get("source_excerpt"):
         raise RuntimeError("V2 requires a retrieved fact packet before scriptwriting")
-    if not packet.get("source_urls"):
-        sources = [
-            fact.get("source_url")
-            for fact in packet.get("facts", [])
-            if isinstance(fact, dict) and fact.get("source_url")
-        ]
-        packet["source_urls"] = list(dict.fromkeys(sources))
+    # The live pre-v10 schema stores story-bank rows with source_type="news".
+    # Always fold the curated, sourced facts back in so the writer can cite the
+    # bullock-cart test instead of inventing a reason for it.
+    source_id = str(idea.get("source_video_id") or "").strip()
+    if source_id:
+        for entry in load_story_bank():
+            if str(entry.get("id") or "") != source_id:
+                continue
+            curated = retrieve_fact_packet(entry)
+            curated_facts = [
+                fact for fact in (curated.get("facts") or [])
+                if isinstance(fact, dict) and fact.get("statement")
+            ]
+            known = {
+                str(fact.get("fact_id") or "")
+                for fact in (packet.get("facts") or [])
+                if isinstance(fact, dict)
+            }
+            for fact in curated_facts:
+                if str(fact.get("fact_id") or "") not in known:
+                    packet.setdefault("facts", []).append(fact)
+                    known.add(str(fact.get("fact_id") or ""))
+            packet["claims"] = list(packet.get("facts") or [])
+            extra = " ".join(
+                str(fact.get("statement") or "") for fact in curated_facts
+            ).strip()
+            if extra and extra not in str(packet.get("source_excerpt") or ""):
+                packet["source_excerpt"] = (
+                    str(packet.get("source_excerpt") or "") + "\n" + extra
+                ).strip()
+            break
+
+    sources = [
+        fact.get("source_url")
+        for fact in packet.get("facts", [])
+        if isinstance(fact, dict) and fact.get("source_url")
+    ]
+    for url in (packet.get("source_urls") or []):
+        if url and url not in sources:
+            sources.append(url)
+    packet["source_urls"] = list(dict.fromkeys(str(url) for url in sources))
     return packet
 
 
