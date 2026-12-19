@@ -4080,12 +4080,14 @@ def _v2_script_word_count(package: dict[str, Any]) -> int:
 
 _V2_WORD_REPAIR_SYSTEM_PROMPT = """You are a Hindi copy editor for Klipr.
 Return STRICT JSON only: {"texts":["...","...","...","...","...","..."]}.
-Rewrite the six supplied Devanagari Hindi scene texts so every text has EXACTLY 13 Devanagari words (78 total). Keep the same story order, the same facts, the same claim citations and the opening contradiction. Add no numbers, dates or facts. No English or romanization."""
+Rewrite the six supplied Devanagari Hindi scene texts so every text has EXACTLY 13 Devanagari words (78 total). Keep the same story order, the same facts and the opening contradiction. Add no numbers, dates or facts.
+Each text must be pure spoken Hindi only: no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization, no rhetorical question."""
 
 
 _V2_QA_REPAIR_SYSTEM_PROMPT = """You are a Hindi script editor for Klipr.
 Return STRICT JSON only: {"texts":["...","...","...","...","...","..."]}.
-Rewrite ONLY the six supplied Devanagari Hindi scene texts. Keep the same story order, the same approved facts, the same claim IDs and the same visual beats. Fix every QA issue in the feedback, especially broken gender agreement, weak hooks and unsupported claims. Add no numbers, dates, quotes or new facts. The total must be 72–84 Devanagari words (target 78), with natural spoken North Indian Hindi grammar."""
+Rewrite ONLY the six supplied Devanagari Hindi scene texts. Keep the same story order, the same approved facts and the same visual beats. Fix every QA issue in the feedback, especially broken gender agreement, weak hooks and unsupported claims. Add no numbers, dates, quotes or new facts. The total must be 72–84 Devanagari words (target 78), with natural spoken North Indian Hindi grammar.
+Each text must be pure spoken Hindi only: no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Never open with "क्या आप जानते हैं", "क्या आपने कभी सोचा है" or "दोस्तों"."""
 
 
 def _v2_repair_texts(
@@ -4344,6 +4346,8 @@ def _v2_qa_prompt(package: dict[str, Any], fact_packet: dict[str, Any]) -> str:
         f"Script: {truncate(script, 2600)}\n\n"
         f"SHOTS\n{visuals}\n\n"
         f"{_v2_fact_text(fact_packet)}\n\n"
+        "Each shot's claim IDs are listed separately in brackets; judge grounding "
+        "from those citations. Do not require the ID to appear inside spoken text.\n"
         "Return only the strict six-dimension JSON schema. Do not call any other tool "
         "and do not write a new script."
     )
