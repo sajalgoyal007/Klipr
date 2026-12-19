@@ -3485,9 +3485,15 @@ def _groq_v2_chat(
             "name": "v2_quality", "strict": True, "schema": schema}}
     with _GROQ_LOCK:
         for attempt in range(_V2_GROQ_MAX_RETRIES + 1):
-            response = requests.post(
-                url, headers=headers, json=payload, timeout=config.llm_timeout
-            )
+            try:
+                response = requests.post(
+                    url, headers=headers, json=payload, timeout=config.llm_timeout
+                )
+            except requests.RequestException:
+                if attempt < _V2_GROQ_MAX_RETRIES:
+                    time.sleep(1 + attempt)
+                    continue
+                raise
             status = _v2_status(response)
             if status in _V2_RETRYABLE_STATUSES:
                 if attempt < _V2_GROQ_MAX_RETRIES:
