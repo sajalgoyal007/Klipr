@@ -929,7 +929,6 @@ def _chat_once(
     payload: dict[str, Any] = {
         "model": endpoint.model,
         "messages": messages,
-        "temperature": temperature,
         "max_tokens": max_tokens,
     }
     if json_mode:
