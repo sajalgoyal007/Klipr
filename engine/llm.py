@@ -4189,8 +4189,7 @@ def score_v2_quality(
         except _GroqUnavailable as exc:
             log.warning("V2 Groq QA unavailable (%s) — trying approved Cloudflare backup", exc)
         except Exception as exc:
-            log.warning("V2 Groq QA failed (%s) — QA cannot be completed", exc)
-            return _v2_qa_pending()
+            log.warning("V2 Groq QA failed (%s) — trying approved Cloudflare backup", exc)
     else:
         # The backup is allowed only after an actual Groq 429/503, not when
         # Groq was never configured in the first place.
