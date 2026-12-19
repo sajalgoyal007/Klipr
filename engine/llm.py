@@ -936,7 +936,7 @@ def _chat_once(
         payload["response_format"] = {"type": "json_object"}
 
     response = requests.post(
-        endpoint.url, headers=headers, json=payload, timeout=config.llm_timeout
+        endpoint.url, headers=headers, json=payload, timeout=max(120, config.llm_timeout)
     )
     if response.status_code == 400 and json_mode:
         # Some providers (and older Ollama) reject response_format.
@@ -4188,7 +4188,7 @@ def score_v2_quality(
         try:
             data = _groq_v2_chat(
                 messages, config, model=V2_REVIEWER_MODEL,
-                temperature=0.0, max_tokens=900,
+                temperature=0.0, max_tokens=1400,
                 schema={"type": "object", "additionalProperties": False,
                     "properties": {**{key: {"type": "integer"} for key in (
                         "hook", "incident", "factual_grounding", "spoken_hindi_grammar",
