@@ -331,6 +331,7 @@ class Producer:
                     config=self.cfg,
                     brain_context=context,
                     feedback=feedback,
+                    previous_package=package,
                 )
             except Exception as exc:
                 if attempt == 0:

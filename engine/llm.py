@@ -4083,6 +4083,64 @@ Return STRICT JSON only: {"texts":["...","...","...","...","...","..."]}.
 Rewrite the six supplied Devanagari Hindi scene texts so every text has EXACTLY 13 Devanagari words (78 total). Keep the same story order, the same facts, the same claim citations and the opening contradiction. Add no numbers, dates or facts. No English or romanization."""
 
 
+_V2_QA_REPAIR_SYSTEM_PROMPT = """You are a Hindi script editor for Klipr.
+Return STRICT JSON only: {"texts":["...","...","...","...","...","..."]}.
+Rewrite ONLY the six supplied Devanagari Hindi scene texts. Keep the same story order, the same approved facts, the same claim IDs and the same visual beats. Fix every QA issue in the feedback, especially broken gender agreement, weak hooks and unsupported claims. Add no numbers, dates, quotes or new facts. The total must be 72–84 Devanagari words (target 78), with natural spoken North Indian Hindi grammar."""
+
+
+def _v2_repair_texts(
+    package: dict[str, Any], config: Config, feedback: str
+) -> dict[str, Any]:
+    """Targeted QA repair: rewrite only spoken text, never facts or claim IDs."""
+    scenes = package.get("scenes") or []
+    prompt = (
+        "STRICT QA FEEDBACK\n"
+        + truncate(str(feedback), 1200)
+        + "\n\nCURRENT SIX SCENE TEXTS (in order):\n"
+        + "\n".join(
+            f"{index + 1}. {str(scene.get('text') or '')} "
+            f"[claims: {', '.join(_v2_scene_claim_ids(scene)) or 'none'}]"
+            for index, scene in enumerate(scenes)
+            if isinstance(scene, dict)
+        )
+        + "\n\n"
+        + _v2_fact_text(package.get("fact_packet") or {})
+        + "\n\nReturn only the corrected six texts as JSON. Total 72–84 words."
+    )
+    data: dict[str, Any] | None = None
+    if _clean_value(getattr(config, "gemini_api_key", "")):
+        try:
+            data = _gemini_native_json(_V2_QA_REPAIR_SYSTEM_PROMPT, prompt, config)
+        except Exception as exc:
+            log.warning("V2 QA text repair on Gemini failed (%s)", exc)
+    if data is None and _clean_value(getattr(config, "groq_api_key", "")):
+        try:
+            data = _groq_v2_chat(
+                [
+                    {"role": "system", "content": _V2_QA_REPAIR_SYSTEM_PROMPT},
+                    {"role": "user", "content": prompt},
+                ],
+                config,
+                max_tokens=1800,
+            )
+        except Exception as exc:
+            log.warning("V2 QA text repair on Groq failed (%s)", exc)
+    if not isinstance(data, dict) or not isinstance(data.get("texts"), list):
+        raise RuntimeError("V2 QA text repair returned no texts")
+    texts = [" ".join(str(value or "").split()) for value in data["texts"][:6]]
+    if len(texts) != 6 or any(not text for text in texts):
+        raise RuntimeError("V2 QA text repair did not return six texts")
+    fixed = dict(package)
+    fixed_scenes = []
+    for scene, text in zip(scenes, texts):
+        item = dict(scene)
+        item["text"] = text
+        fixed_scenes.append(item)
+    fixed["scenes"] = fixed_scenes
+    fixed["script"] = " ".join(texts)
+    return fixed
+
+
 def _v2_repair_word_count(
     package: dict[str, Any], config: Config, feedback: str | None
 ) -> dict[str, Any]:
@@ -4144,10 +4202,27 @@ def generate_v2_package(
     config: Config = CFG,
     brain_context: dict[str, Any] | None = None,
     feedback: str | None = None,
+    previous_package: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write a grounded V2 cinematic script. No template writer is ever used."""
     idea = idea if isinstance(idea, dict) else {}
     fact_packet = fact_packet if isinstance(fact_packet, dict) else {}
+
+    if feedback and isinstance(previous_package, dict) and previous_package:
+        repaired = _v2_repair_texts(previous_package, config, feedback)
+        repaired["writer_model"] = str(
+            previous_package.get("writer_model") or V2_WRITER_MODEL
+        )
+        try:
+            return _validate_v2_package(repaired, fact_packet)
+        except ValueError as exc:
+            if "word count" not in str(exc):
+                raise
+            repaired = _v2_repair_word_count(repaired, config, feedback)
+            repaired["writer_model"] = str(
+                previous_package.get("writer_model") or V2_WRITER_MODEL
+            )
+            return _validate_v2_package(repaired, fact_packet)
 
     def write(writer_feedback: str | None) -> tuple[dict[str, Any], str]:
         prompt = _v2_writer_prompt(
