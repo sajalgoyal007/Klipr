@@ -506,6 +506,11 @@ class Producer:
         video_mode = self.cfg.resolve_video_mode(
             str(idea.get("video_mode") or self.db.get_settings().get("video_mode") or "")
         )
+        meta = idea.get("metadata") or {}
+        has_v2 = bool(meta.get("v2_pipeline") == "cinematic_story" or meta.get("fact_packet") or
+                      "[[KLIPR_V2_METADATA:" in str(idea.get("transcript") or ""))
+        if has_v2 and video_mode != "animated_2d":
+            video_mode = "cinematic_story"
         context = self.brain.context_for(niche, title=idea["title"])
         if context.get("duplicate"):
             self.db.skip_idea(idea_id, "Duplicate topic")

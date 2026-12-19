@@ -415,10 +415,12 @@ class Config:
             )
 
     def resolve_video_mode(self, value: str | None = None) -> str:
-        """Return a valid studio format, defaulting to dark cinematic."""
-        mode = (value or self.video_mode or "cinematic").strip().lower()
+        """Return a valid studio format, defaulting to cinematic_story V2."""
+        mode = (value or self.video_mode or "cinematic_story").strip().lower()
         allowed = {"cinematic", "cinematic_story", "animated_2d", "motion_graphics"}
-        return mode if mode in allowed else "cinematic"
+        if mode not in allowed:
+            return "cinematic_story"
+        return mode
 
     def resolve_visual_style(self, value: str | None = None) -> str:
         """Return the animated visual pipeline: fast puppet/hybrid or AI storybook."""
