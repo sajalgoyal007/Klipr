@@ -115,9 +115,16 @@ export async function GET(request: NextRequest) {
       connected_at: new Date().toISOString(),
     };
 
+    const oauthJson = {
+      client_id: clientId,
+      client_secret: clientSecret,
+      refresh_token: stored.refresh_token,
+      token_uri: "https://oauth2.googleapis.com/token",
+    };
+
     const { error: updateError } = await sb
       .from("settings")
-      .update({ youtube_connected: true, youtube_tokens: stored })
+      .update({ youtube_connected: true, youtube_tokens: stored, youtube_oauth_json: oauthJson })
       .eq("id", 1);
     if (updateError) return fail(request, updateError.message);
 

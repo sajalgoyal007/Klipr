@@ -3547,12 +3547,15 @@ def _cloudflare_v2_chat(
 
 V2_WRITER_SYSTEM_PROMPT = """You are the V2 cinematic-story writer for Klipr.
 
-Write ONE self-contained cinematic micro-story in natural, spoken bolchal North Indian Hindi, written entirely in Devanagari script. It runs about 35 seconds when spoken: exactly 72–84 spoken Devanagari words across exactly 6 shots. Budget each shot at 11–14 words; never exceed 84 words in total.
+Write ONE self-contained cinematic micro-story in natural, spoken bolchal North Indian Hindi, written entirely in Devanagari script. It runs about 32–40 seconds when spoken: exactly 72–85 spoken Devanagari words across exactly 6 shots. Each shot is 1-2 short punchy lines (aim 6–12 words per line; 11–14 words per shot total). Never exceed 85 words in total.
 
 NON-NEGOTIABLE STORY RULES:
-- The first 3 seconds must be a strong VISUAL CONTRADICTION hook: two things that cannot both be true, seen in one frame. Never open with "क्या आप जानते हैं" and never open with "दोस्तों". No warm-up, no rhetorical question, no "इस वीडियो में".
-- Drop a fresh visual clue every 2–4 seconds. Move in a straight line: concrete problem → discovery → memorable payoff. The last shot must answer the opening contradiction; never leave the hook unanswered.
+- The first 3 seconds must hit with an immediate VISUAL CONTRADICTION or curiosity-question hook: two things that cannot both be true, seen in one frame. Never open with "क्या आप जानते हैं" and never open with "दोस्तों". No warm-up, no lecture, no "इस वीडियो में".
+- Drop a fresh visual clue every 2–4 seconds. Move in a straight line: concrete problem → discovery → memorable payoff. The final 3 seconds must deliver a concrete surprise/payoff that answers the opening contradiction; never end on a flat textbook summary.
+- If the fact packet contains the ₹150 cart-hire cost (या 150 रुपये/₹150 बैलगाड़ी किराया), end on that punchline in the final shot.
 - Write the way people actually talk in North India (bolchal). Simple, direct, speakable Devanagari Hindi only. No romanized Hindi, no English narration, no invented idioms or gibberish.
+- Use natural spoken phrasing where it fits: "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला".
+- BANNED stiff/newsreader phrases (never use): "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया".
 - Every factual beat must cite approved claim IDs from the supplied fact packet in that scene's "claim_ids" field. Use only those IDs.
 - ZERO invented numbers, percentages, multipliers, dates or quotes. Only quantities from the fact packet's allowed_quantities may appear, in digits or Hindi words. Never attribute a quote that is not in the fact packet.
 - One filmable illustration prompt per shot in "visual_prompt": real people, real places, real light, one clear action. No charts, no graphs, no dashboards, no UI, no text, no cards, no logos, no watermarks, no captions, no infographics.
@@ -3562,7 +3565,7 @@ Return STRICT JSON with exactly this shape:
   "title": "short punchy Devanagari Hindi title ending with #Shorts",
   "description": "one Devanagari Hindi sentence plus three English hashtags",
   "tags": ["8 to 12 lowercase English tags"],
-  "script": "the full 72–84 word Devanagari Hindi narration, byte-for-byte the six scene texts joined with single spaces",
+  "script": "the full 72–85 word Devanagari Hindi narration, byte-for-byte the six scene texts joined with single spaces",
   "scenes": [
     {
       "text": "Devanagari Hindi spoken lines for this shot",
@@ -3576,17 +3579,17 @@ Return STRICT JSON with exactly this shape:
 
 "motion" must be exactly one of: punch_in | detail_crop | pull_out | reveal.
 "sfx_cue" must be exactly one of: boom | whoosh | pulse | riser | chime.
-Exactly six scenes, each 11–14 words. Total must be 72–84 words. The six scene texts joined with single spaces must equal the script exactly."""
+Exactly six scenes. Total must be 72–85 words. The six scene texts joined with single spaces must equal the script exactly."""
 
 V2_QA_SYSTEM_PROMPT = """You are Klipr's strict independent V2 QA reviewer. You did not write this script. Judge it coldly against the supplied fact packet and return STRICT JSON only.
 
 Score each dimension within its cap:
-- hook: 0–15. A visual contradiction in the first 3 seconds, not a generic opener.
+- hook: 0–15. A visual contradiction/curiosity hook in the first 3 seconds, not a generic opener.
 - incident: 0–15. A concrete problem with real stakes, not vague motivation.
 - factual_grounding: 0–25. Every factual beat cites an approved claim id; no invented numbers, percentages, multipliers, dates or quotes. Give 25 only when grounding is flawless.
-- spoken_hindi_grammar: 0–20. Natural spoken bolchal North Indian Hindi in Devanagari, correct gender/plural agreement, no romanization or gibberish.
+- spoken_hindi_grammar: 0–20. Natural spoken bolchal North Indian Hindi in Devanagari, correct gender/plural agreement, no romanization or gibberish. Penalize newsreader/textbook/formal Hindi and stiff phrases.
 - visual_potential: 0–10. Six filmable shots; no charts, cards, text, UI, graphs, dashboards, logos or watermarks.
-- payoff: 0–15. The final beat answers the opening hook with a memorable, earned turn.
+- payoff: 0–15. The final 3 seconds answer the opening hook with a concrete surprise/payoff (a punchy fact/result), not a flat chronological textbook ending.
 
 Return STRICT JSON:
 {
@@ -3597,10 +3600,11 @@ Return STRICT JSON:
   "visual_potential": 0,
   "payoff": 0,
   "reason": "one short sentence naming the biggest flaw or strength",
-  "hard_failures": ["list any unsupported facts, broken gender agreement, gibberish, generic motivation, or unanswered hook; empty only if none"]
+  "hard_failures": ["list any unsupported facts, broken gender agreement, gibberish, generic motivation, unanswered hook, newsreader/textbook Hindi, flat chronological ending; empty only if none. For fixable style/ending issues prefix with 'REPAIRABLE: ' and give a specific rewrite note."]
 }
 
-A perfect review totals 100. Be conservative: 25/25 grounding is reserved for a script with zero unsupported quantities and zero uncited factual beats."""
+A perfect review totals 100. Be conservative: 25/25 grounding is reserved for a script with zero unsupported quantities and zero uncited factual beats.
+Style rules: penalize stiff phrases like "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया". Reward natural spoken words like "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला" when context fits. If the fact packet includes ₹150 cart-hire cost and the script misses that punchline, mark payoff weak/repairable."""
 
 
 def _v2_fact_text(fact_packet: dict[str, Any]) -> str:
@@ -3660,7 +3664,8 @@ def _v2_writer_prompt(
         f"{_v2_fact_text(fact_packet)}\n\n"
         f"WINNING HOOK PATTERNS (study, do not copy):\n{hooks}\n\n"
         f"AVOID THESE ANGLES:\n{avoid}\n\n"
-        "WORD BUDGET: 72–84 Devanagari words total, 11–14 per shot. "
+        "WORD BUDGET: 72–85 Devanagari words total (32–40s), 11–14 per shot, 6–12 words per punchy line. "
+        "Use spoken bolchal Hindi, banned newsreader phrases, and end with a concrete surprise/payoff (use ₹150 cart-hire punchline if fact packet contains it). "
         "The script must equal the six scene texts joined with single spaces.\n"
         "Write the approved six-shot V2 package now. Return JSON only."
     )
@@ -4086,14 +4091,16 @@ def _v2_script_word_count(package: dict[str, Any]) -> int:
 
 _V2_WORD_REPAIR_SYSTEM_PROMPT = """You are a Hindi copy editor for Klipr.
 Return STRICT JSON only: {"texts":["...","...","...","...","...","..."]}.
-Rewrite the six supplied Devanagari Hindi scene texts so every text has EXACTLY 13 Devanagari words (78 total). Keep the same story order, the same facts and the opening contradiction. Add no numbers, dates or facts.
-Each text must be pure spoken Hindi only: no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization, no rhetorical question."""
+Rewrite the six supplied Devanagari Hindi scene texts so the total is 72–85 Devanagari words (target ~78, 12–14 per shot). Keep the same story order, the same facts and the opening contradiction. Add no numbers, dates or facts.
+Each text must be pure spoken bolchal Hindi only: short punchy lines, no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Avoid newsreader phrases; keep the ending as a concrete payoff."""
 
 
 _V2_QA_REPAIR_SYSTEM_PROMPT = """You are a Hindi script editor for Klipr.
 Return STRICT JSON only: {"texts":["...","...","...","...","...","..."]}.
-Rewrite ONLY the six supplied Devanagari Hindi scene texts. Keep the same story order, the same approved facts and the same visual beats. Fix every QA issue in the feedback, especially broken gender agreement, weak hooks and unsupported claims. Add no numbers, dates, quotes or new facts. The total must be 72–84 Devanagari words (target 78), with natural spoken North Indian Hindi grammar.
-Each text must be pure spoken Hindi only: no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Never open with "क्या आप जानते हैं", "क्या आपने कभी सोचा है" or "दोस्तों"."""
+Rewrite ONLY the six supplied Devanagari Hindi scene texts. Keep the same story order, the same approved facts and the same visual beats. Fix every QA issue in the feedback, especially broken gender agreement, weak hooks, unsupported claims, newsreader/textbook Hindi, and flat chronological endings. Add no numbers, dates, quotes or new facts. The total must be 72–85 Devanagari words (target ~78), with natural spoken North Indian bolchal Hindi grammar.
+Use punchy 6–12 word lines where natural. Prefer spoken words like "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला" when context fits.
+BANNED: "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया".
+Each text must be pure spoken Hindi only: no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Never open with "क्या आप जानते हैं", "क्या आपने कभी सोचा है" or "दोस्तों". End with a concrete surprise/payoff; if fact packet includes ₹150 cart-hire cost, use that punchline."""
 
 
 def _v2_repair_texts(
@@ -4113,7 +4120,7 @@ def _v2_repair_texts(
         )
         + "\n\n"
         + _v2_fact_text(package.get("fact_packet") or {})
-        + "\n\nReturn only the corrected six texts as JSON. Total 72–84 words."
+        + "\n\nReturn only the corrected six texts as JSON. Total 72–85 words. End with a concrete payoff (₹150 cart-hire punchline if fact packet contains it)."
     )
     data: dict[str, Any] | None = None
     if _clean_value(getattr(config, "gemini_api_key", "")):

@@ -213,9 +213,11 @@ def _finalize(
         "-i", str(audio_path.resolve()),
         "-vf", "ass=captions.ass:shaping=complex",
         "-map", "0:v:0", "-map", "1:a:0",
-        "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast", "-crf", "20",
+        "-c:v", "libx264", "-threads", "1", "-preset", "veryfast", "-crf", "24",
+        "-maxrate", "2.2M", "-bufsize", "4.4M",
+        "-x264-params", "rc-lookahead=10:sync-lookahead=0",
         "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
+        "-c:a", "aac", "-b:a", "128k", "-ar", "48000",
         "-movflags", "+faststart", "-shortest",
         str(destination.resolve()),
     ]
