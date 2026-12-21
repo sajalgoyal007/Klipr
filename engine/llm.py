@@ -3974,9 +3974,32 @@ def _v2_has_unsupported_number_or_fact(script: str, fact_packet: dict[str, Any])
             if not any(word in t for t in allowed_texts):
                 reasons.append(f"unsupported Hindi number word {word}")
 
+    month_aliases = {
+        "january": ["january", "जनवरी"],
+        "february": ["february", "फ़रवरी", "फरवरी"],
+        "march": ["march", "मार्च"],
+        "april": ["april", "अप्रैल"],
+        "may": ["may", "मई"],
+        "june": ["june", "जून"],
+        "july": ["july", "जुलाई"],
+        "august": ["august", "अगस्त"],
+        "september": ["september", "सितंबर", "सितम्बर"],
+        "october": ["october", "अक्टूबर", "अक्तूबर"],
+        "november": ["november", "नवंबर", "नवम्बर"],
+        "december": ["december", "दिसंबर", "दिसम्बर"],
+    }
     for word in _V2_HINDI_DATE_WORDS:
         if re.search(rf"(?<![\w\u0900-\u097f]){re.escape(word)}(?![\w\u0900-\u097f])", text):
-            if not any(word in t for t in allowed_texts):
+            aliases = None
+            low = word.lower()
+            for group in month_aliases.values():
+                if low in [g.lower() for g in group]:
+                    aliases = group
+                    break
+            if aliases:
+                if not any(alias.lower() in t.lower() for t in allowed_texts for alias in aliases):
+                    reasons.append(f"unsupported date/time word {word}")
+            elif not any(word in t for t in allowed_texts):
                 reasons.append(f"unsupported date/time word {word}")
 
     # De-duplicate while preserving order.
@@ -4122,7 +4145,7 @@ def v2_hard_failures(package: dict[str, Any], fact_packet: dict[str, Any]) -> li
         fail("fallback scripts are prohibited")
     dev_words = [word for word in script.split() if _DEVANAGARI_RE.search(word)]
     if not (66 <= len(dev_words) <= 90):
-        fail(f"spoken Devanagari word count {len(dev_words)} is outside 68-88")
+        fail(f"spoken Devanagari word count {len(dev_words)} is outside 66-90")
 
     approved = _v2_claim_id_set(fact_packet)
     cited_any = False

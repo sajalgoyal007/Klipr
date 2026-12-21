@@ -285,3 +285,81 @@ export async function publishDueDrafts(limit = 5): Promise<{
     results,
   };
 }
+
+
+export interface StatsSyncResult {
+  synced: number;
+  skipped: number;
+  errors: string[];
+}
+
+function parseStoredTokens(value: unknown): YouTubeTokens {
+  if (!value) return {};
+  if (typeof value === "string") {
+    try { return JSON.parse(value) as YouTubeTokens; } catch { return {}; }
+  }
+  return value as YouTubeTokens;
+}
+
+/** Refresh real YouTube statistics using the stored OAuth tokens (no API key). */
+export async function syncYouTubeStats(force = false): Promise<StatsSyncResult> {
+  const { supabaseAdmin } = await import("./supabase");
+  const sb = supabaseAdmin();
+  const { data: settings, error: settingsError } = await sb
+    .from("settings")
+    .select("youtube_tokens,youtube_oauth_json")
+    .eq("id", 1)
+    .maybeSingle();
+  if (settingsError) throw new Error(settingsError.message);
+  const tokens = {
+    ...parseStoredTokens(settings?.youtube_oauth_json),
+    ...parseStoredTokens(settings?.youtube_tokens),
+  };
+  if (!tokens.refresh_token && !tokens.access_token) throw new Error("YouTube is not connected.");
+  const accessToken = await getValidAccessToken(sb, tokens);
+
+  const { data: drafts, error: draftsError } = await sb
+    .from("drafts")
+    .select("id,youtube_video_id,stats_synced_at")
+    .not("youtube_video_id", "is", null)
+    .order("id", { ascending: true });
+  if (draftsError) throw new Error(draftsError.message);
+  const now = Date.now();
+  const fresh = (drafts ?? []).filter((row) => {
+    const id = String(row.youtube_video_id || "").trim();
+    if (!id) return false;
+    if (force || !row.stats_synced_at) return true;
+    return now - new Date(row.stats_synced_at).getTime() >= 15 * 60 * 1000;
+  });
+  if (!fresh.length) return { synced: 0, skipped: (drafts ?? []).length, errors: [] };
+
+  const byId = new Map<string, number>();
+  for (const row of fresh) byId.set(String(row.youtube_video_id), row.id);
+  const ids = [...byId.keys()];
+  const errors: string[] = [];
+  let synced = 0;
+  for (let i = 0; i < ids.length; i += 50) {
+    const response = await fetch(
+      `https://www.googleapis.com/youtube/v3/videos?part=statistics,status&id=${encodeURIComponent(ids.slice(i, i + 50).join(","))}`,
+      { headers: { Authorization: `Bearer ${accessToken}` } },
+    );
+    if (!response.ok) { errors.push(`YouTube stats HTTP ${response.status}`); continue; }
+    const body = await response.json() as { items?: Array<{ id: string; statistics?: Record<string, string>; status?: { privacyStatus?: string } }> };
+    for (const item of body.items ?? []) {
+      const draftId = byId.get(String(item.id));
+      if (!draftId) continue;
+      const stats = item.statistics ?? {};
+      const patch: Record<string, unknown> = {
+        views: Number(stats.viewCount ?? 0),
+        likes: Number(stats.likeCount ?? 0),
+        comments: Number(stats.commentCount ?? 0),
+        stats_synced_at: new Date().toISOString(),
+      };
+      if (item.status?.privacyStatus) patch.youtube_privacy_status = item.status.privacyStatus;
+      const { error } = await sb.from("drafts").update(patch).eq("id", draftId);
+      if (error) errors.push(error.message);
+      else synced += 1;
+    }
+  }
+  return { synced, skipped: (drafts ?? []).length - fresh.length, errors: errors.slice(0, 5) };
+}

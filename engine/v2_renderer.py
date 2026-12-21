@@ -67,11 +67,11 @@ SCENES = 6
 BEATS_PER_SCENE = 2
 
 _FONT = "Noto Sans Devanagari Bold"
-_SIZE = 52
+_SIZE = 58
 _WHITE = "&H00FFFFFF&"
 _GOLD = "&H0052D5FF&"  # ASS uses BGR: #FFD552
 _BLACK = "&H00000000&"
-_POSITION = r"{\pos(330,886)}"
+_POSITION = r"{\pos(330,800)}"
 
 _IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".ppm", ".tif", ".tiff"}
 
@@ -142,7 +142,7 @@ YCbCr Matrix: TV.709
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Caption,{_FONT},{_SIZE},{_WHITE},{_GOLD},{_BLACK},&H80000000,-1,0,0,0,100,100,0,0,1,4,0,5,0,110,280,1
+Style: Caption,{_FONT},{_SIZE},{_WHITE},{_GOLD},{_BLACK},&H80000000,-1,0,0,0,100,100,0,0,1,5,2,5,0,110,280,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text

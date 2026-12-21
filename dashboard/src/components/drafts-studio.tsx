@@ -193,7 +193,11 @@ function EditableTags({
   value: string[];
   onCommit: (next: string[]) => void;
 }) {
-  const initial = value.join(", ");
+  const publicOnly = value.filter((tag) => {
+    const lower = tag.trim().toLowerCase();
+    return !["v2", "cinematic_story", "review_required"].includes(lower) && !lower.startsWith("v2:") && !lower.startsWith("metadata=");
+  });
+  const initial = publicOnly.join(", ");
   const [draft, setDraft] = useState(initial);
   useEffect(() => setDraft(initial), [initial]);
 

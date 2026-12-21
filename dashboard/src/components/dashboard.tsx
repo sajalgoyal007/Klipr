@@ -17,7 +17,7 @@ import { ViralRadar } from "@/components/viral-radar";
 import { AutopilotGrid } from "@/components/autopilot-grid";
 import { BrainController } from "@/components/brain-controller";
 import { Connections } from "@/components/connections";
-import { Studio3DHero } from "@/components/Studio3DHero";
+import { StudioControlDeck } from "@/components/StudioControlDeck";
 import { Toast, type ToastKind } from "@/components/ui";
 import { apiFetch } from "@/lib/http";
 import { cn } from "@/lib/utils";
@@ -163,7 +163,7 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
 
   const changeSettings = useCallback(
     async (
-      patch: Partial<{ mode: Mode; daily_limit: number; video_mode: VideoMode; auto_publish: boolean }>,
+      patch: Partial<{ mode: Mode; daily_limit: number; video_mode: VideoMode; auto_publish: boolean; v2_auto_publish: boolean }>,
       message: string,
     ) => {
       const previous = snapshot.settings;
@@ -409,6 +409,13 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
     if (result && result.processed > 0) setTab("drafts");
   }, [withBusy]);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      void apiFetch("/api/metrics/sync", { method: "POST", body: "{}" }).catch(() => undefined);
+    }, 15 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const manualRefresh = useCallback(async () => {
     setRefreshing(true);
     setSyncNote(null);
@@ -506,10 +513,11 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
         }
       />
 
-      <Studio3DHero snapshot={snapshot} busy={busyKeys.has("produce-now") || busyKeys.has("autopilot-cycle")}
+      <StudioControlDeck snapshot={snapshot} busy={busyKeys.has("produce-now") || busyKeys.has("autopilot-cycle")}
         settingsBusy={busyKeys.has("settings")} onProduce={() => void produceNow()}
         onCycle={() => void withBusy("autopilot-cycle", () => apiFetch("/api/autopilot", { method: "POST" }), "Autopilot cycle started. Follow the live pipeline.")}
-        onAutoPublish={value => void changeSettings({ auto_publish: value }, value ? "Automatic publishing enabled." : "Automatic publishing paused.")} />
+        onAutoPublish={value => void changeSettings({ v2_auto_publish: value }, value ? "Live V2 auto-publish enabled." : "Review mode — V2 auto-publish paused.")}
+        onSyncViews={() => void withBusy("metrics-sync", () => apiFetch("/api/metrics/sync", { method: "POST", body: "{}" }), "Live YouTube stats synced.")} />
 
       {setupIssue ? (
         <div className="mx-auto max-w-[1500px] px-4 pt-5 sm:px-6">
@@ -672,7 +680,7 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <span>Next.js · Supabase · FFmpeg</span>
           <span className="hidden text-white/10 sm:inline">·</span>
-          <span>Engine: <span className="font-mono text-white/30">python worker.py</span></span>
+          <span className="font-mono text-white/30">cinematic_story_v2 · 720p · 24fps</span>
           <span className="text-acid/30">$0 / month</span>
         </div>
       </footer>

@@ -52,6 +52,7 @@ const draftStatusStyles: Record<DraftStatus, string> = {
   scheduled: "border-acid/25 bg-acid/10 text-acid",
   posted: "border-emerald-300/25 bg-emerald-400/10 text-emerald-300",
   rejected: "border-white/10 bg-white/5 text-white/35",
+  review: "border-cyan-300/25 bg-cyan-400/10 text-cyan-200",
 };
 
 const draftStatusIcon: Record<DraftStatus, ReactNode> = {
@@ -60,6 +61,7 @@ const draftStatusIcon: Record<DraftStatus, ReactNode> = {
   scheduled: <Zap className="h-3 w-3" />,
   posted: <CheckCircle2 className="h-3 w-3" />,
   rejected: <XCircle className="h-3 w-3" />,
+  review: <Clock3 className="h-3 w-3" />,
 };
 
 export function DraftStatusChip({ status }: { status: DraftStatus }) {

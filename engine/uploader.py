@@ -10,6 +10,7 @@ import logging
 import os
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +62,25 @@ def _video_bytes(db: Database, draft: dict[str, Any]) -> bytes:
     return response.content
 
 
+_INTERNAL_TAG_PREFIXES = ("v2:metadata=", "v2:")
+_INTERNAL_TAGS = {"review_required", "v2", "cinematic_story"}
+
+
+def public_youtube_tags(tags: list[Any] | None) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in tags or []:
+        tag = str(raw).strip().lstrip("#")
+        low = tag.lower()
+        if not tag or low in _INTERNAL_TAGS or any(low.startswith(p) for p in _INTERNAL_TAG_PREFIXES):
+            continue
+        if low in seen:
+            continue
+        seen.add(low)
+        out.append(tag)
+    return out[:12]
+
+
 def publish_draft(db: Database, draft: dict[str, Any]) -> dict[str, Any]:
     from api_server import _is_v2_draft, _is_review_only
     if _is_v2_draft(draft) or _is_review_only(draft):
@@ -91,7 +111,7 @@ def publish_draft(db: Database, draft: dict[str, Any]) -> dict[str, Any]:
     description = str(draft.get("description") or "").strip()
     if "#shorts" not in description.lower():
         description = (description + "\n\n#Shorts").strip()
-    tags = [str(t).strip().lstrip("#") for t in (draft.get("tags") or []) if str(t).strip()][:12]
+    tags = public_youtube_tags(draft.get("tags") or [])
     metadata = {
         "snippet": {
             "title": str(draft.get("title") or "Klipr Short")[:100],
@@ -126,6 +146,7 @@ def publish_draft(db: Database, draft: dict[str, Any]) -> dict[str, Any]:
     db.client.table("drafts").update({
         "status": "posted",
         "youtube_video_id": video_id,
+        "published_at": datetime.now(timezone.utc).isoformat(),
     }).eq("id", draft["id"]).eq("publication_claim", claim).execute()
     watch = f"https://www.youtube.com/watch?v={video_id}"
     log.info("Published draft %s -> %s", draft.get("id"), watch)

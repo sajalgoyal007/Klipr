@@ -47,6 +47,18 @@ _NEGATIVE = (
     "no charts, no graphs, no logos, no watermark, no subtitles, no captions"
 )
 _LOWER_THIRD = "quiet uncluttered lower third reserved for captions"
+_EXPOSURE = "clear moody cinema lighting, well-lit readable midtones and warm amber rim light, NOT crushed dark shadows"
+_HOOK_FRAME0 = (
+    "Frame 0 hook: show the story's core contradiction subject immediately and "
+    "literally in the first shot. If narration mentions a satellite on a bullock "
+    "cart, the satellite MUST be visibly sitting on the wooden cart at frame 0. "
+    "Never show an empty cart, empty room or unrelated scenery."
+)
+_HARDWARE = (
+    "Historical hardware must be literal and period-accurate: cylindrical "
+    "gold-foil drum satellite with wraparound solar panels, NOT a modern TV dish "
+    "or wire cage."
+)
 
 _STYLE_MYSTERY = (
     "dark cinematic Indian mystery, moody night light, deep shadows, restrained "
@@ -281,8 +293,8 @@ def _style_bible(shots: list[dict], workdir: Path) -> tuple[str, str]:
             name = candidate
             break
     text = (
-        f"{_STYLE_TEXT[name]}. Consistent characters, wardrobe and locations "
-        f"across all shots. {_LOWER_THIRD}. {_NEGATIVE}."
+        f"{_STYLE_TEXT[name]}. {_EXPOSURE}. {_HARDWARE}. Consistent characters, "
+        f"wardrobe and locations across all shots. {_LOWER_THIRD}. {_NEGATIVE}."
     )
     bible_path.write_text(f"{name}\n{text}\n", encoding="utf-8")
     return name, text
@@ -302,7 +314,8 @@ def _shot_prompt(shot: dict, index: int, style_text: str) -> str:
     base = " ".join(base.split())[:420]
     if not base:
         base = f"Indian story scene {index + 1}, cinematic composition"
-    return f"{base}. {style_text}. {_LOWER_THIRD}. {_NEGATIVE}."
+    hook = f" {_HOOK_FRAME0}" if index == 0 else ""
+    return f"{base}.{hook} {style_text}. {_LOWER_THIRD}. {_NEGATIVE}."
 
 
 def _shot_seed(shot: dict, index: int) -> int:

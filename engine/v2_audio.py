@@ -40,11 +40,12 @@ GEMINI_VOICES = ("Kore", "Puck", "Algenib")
 
 # Style lives in metadata, never in the spoken transcript.
 VOICE_STYLE = (
-    "natural conversational North Indian Hindi, curious friend tone, "
-    "brisk pacing, brief pause before reveal"
+    "natural bolchal North Indian Hindi, warm curious friend tone, "
+    "slightly brisk storytelling pace, continuous phrases without awkward "
+    "mid-phrase pauses, brief pause only at the reveal"
 )
 EDGE_VOICE = "hi-IN-MadhurNeural"
-EDGE_RATE = "+14%"
+EDGE_RATE = "+18%"
 EDGE_PITCH = "-3Hz"
 
 GROQ_TRANSCRIPTION_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
@@ -575,8 +576,8 @@ _CUE_ALIASES = {
     "payoff": "payoff", "end": "payoff", "resolution": "payoff",
 }
 _CUE_LENGTHS = {
-    "hook": 0.60, "clue": 0.50, "problem": 0.70,
-    "reveal": 0.50, "payoff": 0.85,
+    "hook": 0.60, "clue": 0.28, "problem": 0.70,
+    "reveal": 0.60, "payoff": 0.85,
 }
 
 
@@ -679,8 +680,8 @@ def build_audio_mix(
         "acompressor=threshold=0.10:ratio=3:attack=8:release=100:makeup=1.6,"
         f"atrim=duration={total:.3f},aresample=48000,asplit=2[vo][sidechain]"
     )
-    bed_filter = f"[1:a]atrim=duration={total:.3f},volume=-17dB,aresample=48000[bed]"
-    fx_filter = f"[2:a]atrim=duration={total:.3f},volume=-10dB,aresample=48000[sfx]"
+    bed_filter = f"[1:a]atrim=duration={total:.3f},volume=-14dB,aresample=48000[bed]"
+    fx_filter = f"[2:a]atrim=duration={total:.3f},volume=-8dB,aresample=48000[sfx]"
     duck_filter = (
         "[bed][sidechain]sidechaincompress=threshold=0.03:ratio=6:attack=12:release=240[ducked]"
     )

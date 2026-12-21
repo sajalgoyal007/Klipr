@@ -1,7 +1,7 @@
 export type Mode = "ask_first" | "autopilot";
 export type VideoMode = "cinematic" | "animated_2d" | "motion_graphics";
 export type IdeaStatus = "queued" | "processing" | "completed" | "skipped";
-export type DraftStatus = "waiting_ok" | "approved" | "scheduled" | "posted" | "rejected";
+export type DraftStatus = "waiting_ok" | "approved" | "scheduled" | "posted" | "rejected" | "review";
 export type SourceType = "youtube" | "news" | "reddit";
 
 export interface Channel {
@@ -43,6 +43,13 @@ export interface Draft {
   scheduled_for: string | null;
   youtube_video_id: string | null;
   video_mode?: VideoMode;
+  views?: number | null;
+  likes?: number | null;
+  comments?: number | null;
+  youtube_privacy_status?: string | null;
+  stats_synced_at?: string | null;
+  published_at?: string | null;
+  metadata?: Record<string, unknown> | null;
   created_at: string;
 }
 
@@ -51,6 +58,8 @@ export interface PublicSettings {
   mode: Mode;
   daily_limit: number;
   auto_publish: boolean;
+  /** Single source of truth for V2: false = review-only, true = live auto-publish. */
+  v2_auto_publish: boolean;
   posting_slots: string[];
   youtube_connected: boolean;
   video_mode: VideoMode;
@@ -125,6 +134,7 @@ export const DEFAULT_SETTINGS: PublicSettings = {
   mode: "autopilot",
   daily_limit: 8,
   auto_publish: true,
+  v2_auto_publish: false,
   posting_slots: ["10:00", "13:00", "16:30", "19:30", "22:00"],
   youtube_connected: false,
   video_mode: "cinematic",
@@ -142,6 +152,7 @@ export const DRAFT_STATUS_LABEL: Record<DraftStatus, string> = {
   scheduled: "Scheduled",
   posted: "Posted",
   rejected: "Rejected",
+  review: "Review",
 };
 
 export const IDEA_STATUS_LABEL: Record<IdeaStatus, string> = {

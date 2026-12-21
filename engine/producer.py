@@ -539,13 +539,22 @@ class Producer:
         shutil.copy2(reel["path"], archive)
 
         draft_status = "review" if verdict["passed"] else "rejected"
+        clean_tags = []
+        seen_tags = set()
+        for raw in list(package.get("tags") or []):
+            tag = str(raw).strip().lstrip("#")
+            low = tag.lower()
+            if not tag or low in {"v2", "cinematic_story", "review_required"} or low.startswith("v2:"):
+                continue
+            if low in seen_tags:
+                continue
+            seen_tags.add(low)
+            clean_tags.append(tag)
         draft = self.db.create_draft({
             "idea_id": idea_id,
             "title": package.get("title") or idea.get("title"),
             "description": package.get("description") or "",
-            "tags": list(package.get("tags") or []) + [
-                "v2", "cinematic_story", "review_required"
-            ],
+            "tags": clean_tags[:12],
             "script": script,
             "video_url": video_url,
             "status": draft_status,

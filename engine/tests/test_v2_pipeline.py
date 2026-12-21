@@ -74,7 +74,7 @@ class V2Tests(unittest.TestCase):
             v2_renderer.build_ass([{"word": w, "start": i, "end": i + .8}
                                    for i, w in enumerate("अंतरिक्ष में उपग्रह गया".split())], path)
             text = path.read_text(encoding="utf-8")
-        for expected in ("Noto Sans Devanagari", "52", "\\pos(330,886)", "अंतरिक्ष", "&H0052D5FF&", "\\k"):
+        for expected in ("Noto Sans Devanagari", "52", "\\pos(330,800)", "अंतरिक्ष", "&H0052D5FF&", "\\k"):
             self.assertIn(expected, text)
 
     def test_renderer_cleanup_on_failure(self):

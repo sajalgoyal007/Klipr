@@ -9,6 +9,7 @@ interface SettingsBody {
   mode?: unknown;
   daily_limit?: unknown;
   auto_publish?: unknown;
+  v2_auto_publish?: unknown;
   posting_slots?: unknown;
   video_mode?: unknown;
   disconnect_youtube?: unknown;
@@ -29,6 +30,10 @@ export async function PATCH(request: Request) {
   if (body.auto_publish !== undefined) {
     if (typeof body.auto_publish !== "boolean") return jsonError("auto_publish must be a boolean");
     patch.auto_publish = body.auto_publish;
+  }
+  if (body.v2_auto_publish !== undefined) {
+    if (typeof body.v2_auto_publish !== "boolean") return jsonError("v2_auto_publish must be a boolean");
+    patch.v2_auto_publish = body.v2_auto_publish;
   }
 
   if (body.mode !== undefined) {
@@ -81,7 +86,7 @@ export async function PATCH(request: Request) {
       .from("settings")
       .update(patch)
       .eq("id", 1)
-      .select("id,mode,daily_limit,auto_publish,posting_slots,video_mode,youtube_connected,updated_at")
+      .select("id,mode,daily_limit,auto_publish,v2_auto_publish,posting_slots,video_mode,youtube_connected,updated_at")
       .maybeSingle();
     if (updateError) {
       if (/video_mode/i.test(updateError.message)) {

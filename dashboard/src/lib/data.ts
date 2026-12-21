@@ -142,6 +142,7 @@ export async function getSnapshot(): Promise<Snapshot> {
       mode: rawSettings.mode === "autopilot" ? "autopilot" : "ask_first",
       daily_limit: Number(rawSettings.daily_limit ?? 8),
       auto_publish: rawSettings.auto_publish === true,
+      v2_auto_publish: rawSettings.v2_auto_publish === true,
       posting_slots: Array.isArray(rawSettings.posting_slots)
         ? (rawSettings.posting_slots as string[])
         : DEFAULT_SETTINGS.posting_slots,
