@@ -36,3 +36,4 @@ engine/output/*.mp4
 .cache/
 *.log
 supabase/.temp/
+.vercel

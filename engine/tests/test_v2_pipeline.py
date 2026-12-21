@@ -80,6 +80,37 @@ class V2Tests(unittest.TestCase):
         self.assertIn("avoid banned newsreader phrases", prompt)
         self.assertIn("BANNED stiff/newsreader phrases", llm.V2_WRITER_SYSTEM_PROMPT)
 
+    def test_repair_prompts_include_fact_packet_and_word_target(self):
+        packet = {
+            "allowed_quantities": ["19", "1981", "3"],
+            "claims": [{"fact_id": "apple-02", "statement": "Launched on June 19, 1981.", "allowed_quantities": ["19", "1981"]}],
+            "facts": [{"fact_id": "apple-02", "statement": "Launched on June 19, 1981.", "allowed_quantities": ["19", "1981"]}],
+        }
+        pkg = {"scenes": [{"text": "एक दृश्य", "claim_ids": ["apple-02"]} for _ in range(6)], "script": "एक दृश्य " * 6}
+        seen = {}
+
+        def fake_gemini(system, prompt, config, **kwargs):
+            seen["system"] = system
+            seen["prompt"] = prompt
+            return {"texts": ["एक दो तीन चार पांच छह सात आठ नौ दस ग्यारह बारह तेरह"] * 6}
+
+        cfg = replace(CFG, gemini_api_key="x", groq_api_key="")
+        with patch.object(llm, "_gemini_native_json", side_effect=fake_gemini):
+            fixed = llm._v2_repair_texts(pkg, cfg, "fix hook", packet)
+            self.assertIn("ALLOWED QUANTITIES", seen["prompt"])
+            self.assertIn("19", seen["prompt"])
+            self.assertIn("1981", seen["prompt"])
+            self.assertIn("68-84", seen["prompt"])
+            self.assertIn("Do NOT introduce any new number", seen["prompt"])
+            self.assertEqual(len(fixed["scenes"]), 6)
+            seen.clear()
+            fixed2 = llm._v2_repair_word_count(pkg, cfg, "too long", packet)
+            self.assertIn("ALLOWED QUANTITIES", seen["prompt"])
+            self.assertIn("19", seen["prompt"])
+            self.assertIn("68 and 84", seen["prompt"])
+            self.assertIn("Do NOT introduce any new number", seen["prompt"])
+            self.assertEqual(len(fixed2["scenes"]), 6)
+
     def test_unavailable_reviewer_cannot_heuristically_pass(self):
         cfg = replace(CFG, groq_api_key="")
         with patch.object(llm, "heuristic_quality", side_effect=AssertionError("heuristic called")):

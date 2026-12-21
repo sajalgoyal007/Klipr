@@ -3556,7 +3556,8 @@ NON-NEGOTIABLE STORY RULES:
 - Write the way people actually talk in North India (bolchal). Simple, direct, speakable Devanagari Hindi only. No romanized Hindi, no English narration, no invented idioms or gibberish.
 - Preferred spoken examples (use only where natural — never force all of them): "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला".
 - BANNED stiff/newsreader phrases (never use): "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया".
-- Every factual beat must cite approved claim IDs from the supplied fact packet in that scene's "claim_ids" field. Use only those IDs.
+- Every factual beat must cite approved claim IDs from the supplied fact packet in that scene's "claim_ids" field. Use only those IDs. Faithful spoken Hindi paraphrases of an approved claim are allowed when they preserve exact factual meaning; inventing new mechanisms, entities, quantities or causal claims is not.
+- For "non-magnetic setting", use accurate bolchal Hindi like "जहाँ चुंबकीय असर न हो" or "चुंबकीय असर से दूर". Do NOT rewrite it as "धातु मुक्त/धातु-मुक्त" because metal-free is not the same fact as non-magnetic.
 - ZERO invented numbers, percentages, multipliers, dates or quotes. Only quantities from the fact packet's allowed_quantities may appear, in digits or Hindi words. Never attribute a quote that is not in the fact packet.
 - One filmable illustration prompt per shot in "visual_prompt": real people, real places, real light, one clear action. No charts, no graphs, no dashboards, no UI, no text, no cards, no logos, no watermarks, no captions, no infographics.
 
@@ -3586,7 +3587,7 @@ V2_QA_SYSTEM_PROMPT = """You are Klipr's strict independent V2 QA reviewer. You 
 Score each dimension within its cap:
 - hook: 0–15. A visual contradiction/curiosity hook in the first 3 seconds, not a generic opener.
 - incident: 0–15. A concrete problem with real stakes, not vague motivation.
-- factual_grounding: 0–25. Every factual beat cites an approved claim id; no invented numbers, percentages, multipliers, dates or quotes. Give 25 only when grounding is flawless.
+- factual_grounding: 0–25. Every factual beat cites an approved claim id; faithful Hindi paraphrases of an approved claim are grounded; no invented numbers, percentages, multipliers, dates or quotes. Give 25 only when grounding is flawless.
 - spoken_hindi_grammar: 0–20. Natural spoken bolchal North Indian Hindi in Devanagari, correct gender/plural agreement, no romanization or gibberish. Penalize newsreader/textbook/formal Hindi and stiff phrases.
 - visual_potential: 0–10. Six filmable shots; no charts, cards, text, UI, graphs, dashboards, logos or watermarks.
 - payoff: 0–15. The final 3 seconds answer the opening hook with a concrete surprise/payoff (a punchy fact/result), not a flat chronological textbook ending.
@@ -3606,7 +3607,7 @@ Return STRICT JSON:
 
 A perfect review totals 100. Be conservative: 25/25 grounding is reserved for a script with zero unsupported quantities and zero uncited factual beats.
 Set has_unsupported_number_or_fact=true if any number/date/percentage/multiplier/rupee amount/quoted fact appears without exact support in fact_packet.allowed_quantities or approved claims.
-Style rules: penalize stiff phrases like "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया". Reward natural spoken words like "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला" when context fits. If the fact packet includes a surprising concrete allowed quantity/cost and the script misses that punchline, mark payoff weak/repairable."""
+Style rules: penalize stiff phrases like "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया". Do not penalize faithful conversational Hindi paraphrases that preserve the exact factual meaning of a cited claim ID. But do flag inaccurate paraphrases that change meaning (for example, "non-magnetic setting" must NOT become "धातु मुक्त/धातु-मुक्त"; accurate bolchal wording is "जहाँ चुंबकीय असर न हो" or "चुंबकीय असर से दूर"). Flag new entities, mechanisms, quantities, dates or causal claims. Reward natural spoken words like "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला" when context fits. If the fact packet includes a surprising concrete allowed quantity/cost and the script misses that punchline, mark payoff weak/repairable."""
 
 
 def _v2_fact_text(fact_packet: dict[str, Any]) -> str:
@@ -4020,8 +4021,29 @@ def _v2_has_unsupported_number_or_fact(script: str, fact_packet: dict[str, Any])
                     continue
             reasons.append(f"unsupported {label} {match.group(0).strip()}")
 
+    # Allow Hindi number words when they form an allowed quantity (e.g. "डेढ़ सौ" for 150).
+    safe_number_spans: list[tuple[int, int]] = []
+    number_words = tuple(sorted(set(_V2_HINDI_NUMBER_WORDS) | set(_V2_NUM_WORDS) | set(_V2_NUM_SCALES), key=len, reverse=True))
+    number_seq_re = re.compile(
+        r"(?<![\w\u0900-\u097f])((?:" + "|".join(
+            re.escape(w) for w in number_words
+        ) + r")(?:\s+(?:" + "|".join(
+            re.escape(w) for w in number_words
+        ) + r"))*)(?![\w\u0900-\u097f])"
+    )
+    for seq in number_seq_re.finditer(text):
+        parsed = _v2_parse_quantity(seq.group(1))
+        if parsed and not _v2_quantity_unsupported(parsed, allowed):
+            safe_number_spans.append((seq.start(1), seq.end(1)))
+
+    def _in_safe_number_span(match: re.Match[str]) -> bool:
+        return any(start <= match.start() and match.end() <= end for start, end in safe_number_spans)
+
     for word in _V2_HINDI_NUMBER_WORDS:
-        if re.search(rf"(?<![\w\u0900-\u097f]){re.escape(word)}(?![\w\u0900-\u097f])", text):
+        pattern = re.compile(rf"(?<![\w\u0900-\u097f]){re.escape(word)}(?![\w\u0900-\u097f])")
+        for match in pattern.finditer(text):
+            if _in_safe_number_span(match):
+                continue
             if any(word in t for t in evidence_texts):
                 continue
             value = _V2_NUM_WORDS.get(word, _V2_NUM_SCALES.get(word))
@@ -4274,20 +4296,26 @@ def _v2_script_word_count(package: dict[str, Any]) -> int:
 
 _V2_WORD_REPAIR_SYSTEM_PROMPT = """You are a Hindi copy editor for Klipr.
 Return STRICT JSON only: {"texts":["...","...","...","...","...","..."]}.
-Rewrite the six supplied Devanagari Hindi scene texts so the total is 68–88 Devanagari words (target ~78, 11–15 per shot). Keep the same story order, the same facts, every supported month/date/year and the opening contradiction. Add no numbers, months, dates, years or facts, and never introduce a banned newsreader phrase.
+Rewrite the six supplied Devanagari Hindi scene texts so the total is 68–84 Devanagari words (target ~78, 11–14 per shot, safety margin inside 66-90). Keep the same story order, the same facts, every supported month/date/year and the opening contradiction.
+Do NOT introduce any new number, rupee amount, date, or Hindi number word (such as सौ / डेढ़ सौ) that is not listed in allowed_quantities. Trim/replace phrasing instead of expanding.
 Each text must be pure spoken bolchal Hindi only: short punchy lines, no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Avoid newsreader phrases; keep the ending as a concrete payoff."""
 
 
 _V2_QA_REPAIR_SYSTEM_PROMPT = """You are a Hindi script editor for Klipr.
 Return STRICT JSON only: {"texts":["...","...","...","...","...","..."]}.
-Rewrite ONLY the six supplied Devanagari Hindi scene texts. Fix ONLY the flagged issues; preserve all passing lines and claim citations. Keep the same story order, the same approved facts, every supported month/date/year and the same visual beats. Fix broken gender agreement, weak hooks, unsupported claims, newsreader/textbook Hindi, and flat chronological endings. Add no numbers, months, dates, years, quotes or new facts. The total must be 68–88 Devanagari words (target ~78, 11–15 per shot), with natural spoken North Indian bolchal Hindi grammar.
+Rewrite ONLY the six supplied Devanagari Hindi scene texts. Fix ONLY the flagged issues; preserve all passing lines and claim citations. Keep the same story order, the same approved facts, every supported month/date/year and the same visual beats. Fix broken gender agreement, weak hooks, unsupported claims, newsreader/textbook Hindi, and flat chronological endings.
+Do NOT introduce any new number, rupee amount, date, or Hindi number word (such as सौ / डेढ़ सौ) that is not listed in allowed_quantities. Trim/replace phrasing instead of expanding — keep total spoken Devanagari words between 68 and 84 (safety margin inside 66-90).
 Use punchy 6–12 word lines where natural. Prefer spoken words like "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला" when context fits.
+For non-magnetic, use accurate bolchal Hindi like "जहाँ चुंबकीय असर न हो" / "चुंबकीय असर से दूर" (do NOT use "धातु मुक्त").
 BANNED: "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया".
 Each text must be pure spoken Hindi only: no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Never open with "क्या आप जानते हैं", "क्या आपने कभी सोचा है" or "दोस्तों". End with a concrete surprise/payoff using only an allowed quantity from the fact packet (never invent)."""
 
 
 def _v2_repair_texts(
-    package: dict[str, Any], config: Config, feedback: str
+    package: dict[str, Any],
+    config: Config,
+    feedback: str,
+    fact_packet: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Targeted QA repair: rewrite only spoken text, never facts or claim IDs."""
     scenes = package.get("scenes") or []
@@ -4302,8 +4330,8 @@ def _v2_repair_texts(
             if isinstance(scene, dict)
         )
         + "\n\n"
-        + _v2_fact_text(package.get("fact_packet") or {})
-        + "\n\nReturn only the corrected six texts as JSON. Total 68–88 words. End with a concrete payoff using only an allowed quantity from the fact packet."
+        + _v2_fact_text(fact_packet or package.get("fact_packet") or {})
+        + "\n\nReturn only the corrected six texts as JSON. Total 68-84 words (target ~78, safety margin inside 66-90). Preserve every supported date/month/year and allowed quantity exactly; introduce no new number, month, date, year, entity, mechanism or causal claim. Do NOT introduce any new number, rupee amount, date, or Hindi number word (such as सौ / डेढ़ सौ) that is not listed in allowed_quantities. Trim/replace phrasing instead of expanding. End with a concrete payoff using only an allowed quantity from the fact packet."
     )
     data: dict[str, Any] | None = None
     if _clean_value(getattr(config, "gemini_api_key", "")):
@@ -4340,10 +4368,14 @@ def _v2_repair_texts(
 
 
 def _v2_repair_word_count(
-    package: dict[str, Any], config: Config, feedback: str | None
+    package: dict[str, Any],
+    config: Config,
+    feedback: str | None,
+    fact_packet: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Ask the approved writer to re-budget its own six texts to exactly 78 words."""
     scenes = package.get("scenes") or []
+    fp = fact_packet or package.get("fact_packet") or {}
     prompt = (
         "CURRENT SIX SCENE TEXTS (in order):\n"
         + "\n".join(
@@ -4352,8 +4384,12 @@ def _v2_repair_word_count(
             for index, scene in enumerate(scenes)
             if isinstance(scene, dict)
         )
-        + "\n\nEach returned text must be EXACTLY 13 Devanagari words. "
-        "Keep the meaning and claim IDs unchanged. Return only the JSON object."
+        + "\n\n"
+        + _v2_fact_text(fp)
+        + "\n\nEach returned text must be EXACTLY 13 Devanagari words (total 78). "
+        "Keep the meaning and claim IDs unchanged. Return only the JSON object. "
+        "Do NOT introduce any new number, rupee amount, date, or Hindi number word (such as सौ / डेढ़ सौ) that is not listed in allowed_quantities. "
+        "Trim/replace phrasing instead of expanding — keep total spoken Devanagari words between 68 and 84 (safety margin inside 66-90)."
     )
     if feedback:
         prompt += "\nStrict QA also said: " + truncate(str(feedback), 500)
@@ -4407,7 +4443,7 @@ def generate_v2_package(
     fact_packet = fact_packet if isinstance(fact_packet, dict) else {}
 
     if feedback and isinstance(previous_package, dict) and previous_package:
-        repaired = _v2_repair_texts(previous_package, config, feedback)
+        repaired = _v2_repair_texts(previous_package, config, feedback, fact_packet)
         repaired["writer_model"] = str(
             previous_package.get("writer_model") or V2_WRITER_MODEL
         )
@@ -4416,7 +4452,7 @@ def generate_v2_package(
         except ValueError as exc:
             if "word count" not in str(exc):
                 raise
-            repaired = _v2_repair_word_count(repaired, config, feedback)
+            repaired = _v2_repair_word_count(repaired, config, feedback, fact_packet)
             repaired["writer_model"] = str(
                 previous_package.get("writer_model") or V2_WRITER_MODEL
             )
@@ -4479,7 +4515,7 @@ def generate_v2_package(
             "with single spaces."
         )
         combined = f"{truncate(str(feedback), 600)} {repair}" if feedback else repair
-        package = _v2_repair_word_count(package, config, combined)
+        package = _v2_repair_word_count(package, config, combined, fact_packet)
         package["writer_model"] = writer_model
         return _validate_v2_package(package, fact_packet)
 
