@@ -289,6 +289,11 @@ export function BrainController({
   ideas,
 }: BrainControllerProps) {
   const [selectedNiche, setSelectedNiche] = useState<string | null>(null);
+  const [logLimit, setLogLimit] = useState(15);
+  const [rssOnly, setRssOnly] = useState(false);
+  const filteredLogs = useMemo(() => [...controllerLogs]
+    .filter(log => !rssOnly || rssCheckpoints(log.checks.v2_rss_checkpoint).length > 0)
+    .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id), [controllerLogs, rssOnly]);
 
   const niches = useMemo(() => {
     const map = new Map<string, BrainMemory[]>();
@@ -902,17 +907,32 @@ export function BrainController({
           </span>
         </div>
 
-        {controllerLogs.length === 0 ? (
+        <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3">
+          <span className="text-[10px] text-white/40">Latest {Math.min(logLimit, filteredLogs.length)} of {filteredLogs.length} entries</span>
+          <button type="button" aria-pressed={rssOnly} className="btn-ghost text-[11px]" onClick={() => { setRssOnly(value => !value); setLogLimit(15); }}>Show RSS only {rssOnly ? "· On" : "· Off"}</button>
+        </div>
+        {filteredLogs.length === 0 ? (
           <div className="p-5">
             <EmptyState
               icon={<ShieldCheck className="h-6 w-6" />}
-              title="No inspections yet"
+              title={rssOnly ? "No RSS checkpoints yet" : "No inspections yet"}
               description="The Manager Agent runs immediately after FFmpeg finishes. Pass/fail checks, quality scores and block reasons will stream here."
             />
           </div>
         ) : (
-          <div className="divide-y divide-white/[0.05]">
-            {controllerLogs.slice(0, 40).map((log) => {
+          <div className="max-h-[640px] overflow-y-auto overscroll-contain divide-y divide-white/[0.05]" tabIndex={0} role="region" aria-label="Controller log entries">
+            {filteredLogs.slice(0, logLimit).map((log) => {
+              const checkpoints = rssCheckpoints(log.checks.v2_rss_checkpoint);
+              if (checkpoints.length) return (
+                <div key={log.id} className="px-4 py-3 text-[11px]">
+                  <span className="font-semibold text-cyan-200">RSS checkpoint</span>
+                  <span className="ml-2 text-[9px] text-white/30" suppressHydrationWarning>{timeAgo(log.created_at)}</span>
+                  {checkpoints.map((cp, index) => {
+                    const rss = parseRssMb(cp.rss_mb ?? cp.rss ?? cp.memory_mb);
+                    return <p key={index} className="mt-1 text-white/60">{stageName(cp)} · {rss === null ? "Memory unreported" : `${rss.toFixed(1)} MB`}</p>;
+                  })}
+                </div>
+              );
               const hookStrength = Number(log.checks.hook_strength ?? 0);
               return (
                 <div key={log.id} className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-start">
@@ -981,6 +1001,7 @@ export function BrainController({
             })}
           </div>
         )}
+        {logLimit < filteredLogs.length ? <div className="border-t border-white/[0.06] px-4 py-3"><button type="button" className="btn-ghost text-[11px]" onClick={() => setLogLimit(limit => limit + 15)}>Load more</button></div> : null}
       </section>
     </div>
   );

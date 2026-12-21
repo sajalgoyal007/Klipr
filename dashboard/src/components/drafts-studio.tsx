@@ -133,7 +133,7 @@ function TelemetryPills({
   const qa = telemetry?.qa ?? metaNum("qa_score") ?? "—";
   const duration = metaNum("duration_seconds") ?? metaNum("duration") ?? "—";
   const size = metaNum("file_size_bytes") ?? metaNum("size_bytes");
-  const sizeMb = size ? `${(Number(size) / (1024 * 1024)).toFixed(1)} MB` : "—";
+  const sizeMb = size && Number.isFinite(Number(size)) && Number(size) > 0 ? `${(Number(size) / (1024 * 1024)).toFixed(1)} MB` : "—";
   const items: Array<[string, string]> = [
     ["Writer", String(writer)],
     ["Reviewer", String(reviewer)],
@@ -141,9 +141,11 @@ function TelemetryPills({
     ["Duration", duration === "—" ? "—" : `${duration}s`],
     ["File", sizeMb],
   ];
+  const reported = items.filter(([, value]) => value.trim() && !["—", "null", "undefined", "NaN"].includes(value));
+  if (!reported.length) return <p className="text-[10px] text-white/30">Legacy draft (pre-V2 telemetry)</p>;
   return (
     <div className="flex flex-wrap gap-1.5">
-      {items.map(([label, value]) => (
+      {reported.map(([label, value]) => (
         <span
           key={label}
           className="inline-flex items-center gap-1 rounded-md border border-cyan-300/15 bg-cyan-400/[0.05] px-1.5 py-1 text-[9px] font-semibold text-cyan-100/75"
@@ -258,7 +260,7 @@ function DraftCard({
         {!draft.video_url ? <div className="pointer-events-none absolute inset-0 shimmer animate-shimmer" /> : null}
 
         <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 bg-gradient-to-b from-black/75 via-black/20 to-transparent p-3">
-          <VelocityBadge value={Number(idea?.velocity_multiplier ?? 0)} />
+          {!isPosted && Number(idea?.velocity_multiplier) > 0 ? <VelocityBadge value={Number(idea?.velocity_multiplier)} /> : <span />}
           <DraftStatusChip status={draft.status} />
         </div>
       </div>
@@ -297,9 +299,9 @@ function DraftCard({
               <span className="flex items-center gap-1.5 text-[10px] font-semibold text-emerald-200/90">
                 <Check className="h-3.5 w-3.5" /> Live on YouTube
               </span>
-              <span className="rounded-full border border-white/10 bg-black/25 px-2 py-0.5 font-mono text-[9px] text-white/45">
+              {privacy !== "—" ? <span className="rounded-full border border-white/10 bg-black/25 px-2 py-0.5 font-mono text-[9px] text-white/45">
                 {privacy}
-              </span>
+              </span> : null}
             </div>
             <div className="mt-2 grid grid-cols-3 gap-2 text-center">
               <div>
@@ -318,7 +320,7 @@ function DraftCard({
             <div className="mt-2 flex items-center gap-2">
               {shortsUrl ? (
                 <a href={shortsUrl} target="_blank" rel="noreferrer" className="btn-primary flex-1 py-2 text-[10px]">
-                  <ArrowUpRight className="h-3.5 w-3.5" /> Open Short
+                  <ArrowUpRight className="h-3.5 w-3.5" /> Open on YouTube
                 </a>
               ) : null}
               <button
@@ -362,12 +364,8 @@ function DraftCard({
           </div>
         ) : null}
 
-        <div className="grid grid-cols-2 gap-2 pt-1">
-          {isPosted && watchUrl ? (
-            <a href={watchUrl} target="_blank" rel="noreferrer" className="btn-primary col-span-2">
-              <ArrowUpRight className="h-3.5 w-3.5" /> View on YouTube
-            </a>
-          ) : isRejected ? (
+        {!isPosted ? <div className="grid grid-cols-2 gap-2 pt-1">
+          {isRejected ? (
             <Button variant="ghost" className="col-span-2 border-white/10" loading={restoreBusy} onClick={() => onAction(draft.id, "restore")}>
               <Clapperboard className="h-3.5 w-3.5" /> Restore to Studio
             </Button>
@@ -390,7 +388,7 @@ function DraftCard({
               </Button>
             </>
           )}
-        </div>
+        </div> : null}
       </div>
     </Tilt3DCard>
   );

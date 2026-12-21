@@ -82,7 +82,7 @@ export function ControlBar({
   const stage = String(health?.job?.stage ?? health?.stage ?? (health?.busy ? "busy" : "idle"))
     .replaceAll("_", " ");
   const heartbeatOk = health?.running !== false;
-  const heartbeatText = health === null ? "Connecting engine" : !heartbeatOk ? "Engine offline" : stage;
+  const heartbeatText = health === null ? "Connecting engine" : !heartbeatOk ? "Engine offline" : stage === "idle" ? "Idle · Ready" : stage;
   const syncLabel = lastSyncedAt
     ? `Last synced ${new Date(lastSyncedAt).toLocaleTimeString()}`
     : "Not synced yet";
@@ -141,7 +141,7 @@ export function ControlBar({
           <button
             type="button"
             onClick={onProduce}
-            disabled={busy || produceBusy}
+            disabled={busy || produceBusy || health?.busy}
             className="inline-flex items-center gap-2 rounded-xl border border-acid/25 bg-acid px-3.5 py-2 text-[11px] font-bold text-[#070a03] shadow-[0_8px_24px_-10px_rgba(200,255,63,0.7)] transition hover:brightness-105 disabled:opacity-50"
           >
             <Rocket className={cn("h-3.5 w-3.5", produceBusy && "animate-spin")} />

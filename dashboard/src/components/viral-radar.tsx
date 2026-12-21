@@ -151,6 +151,10 @@ export function ViralRadar({
   const [adding, setAdding] = useState(false);
   const [presetBusy, setPresetBusy] = useState(false);
   const [voiceovers, setVoiceovers] = useState<Record<number, File | null>>({});
+  const [visibleCount, setVisibleCount] = useState(12);
+  const rankedIdeas = useMemo(() => [...ideas].sort((a, b) =>
+    (Number(b.story_score) || 0) - (Number(a.story_score) || 0) ||
+    b.created_at.localeCompare(a.created_at) || b.id - a.id), [ideas]);
 
   const stats = useMemo(() => {
     const active = channels.filter((channel) => channel.active).length;
@@ -593,8 +597,8 @@ export function ViralRadar({
               />
             </div>
           ) : (
-            <div className="divide-y divide-white/[0.05]">
-              {ideas.slice(0, 30).map((idea) => {
+            <div className="max-h-[680px] overflow-y-auto overscroll-contain divide-y divide-white/[0.05]" tabIndex={0} role="region" aria-label="Ranked stories">
+              {rankedIdeas.slice(0, visibleCount).map((idea) => {
                 const generateBusy = busyKeys.has(`idea-${idea.id}`);
                 const meta = SOURCE_META[idea.source_type ?? "youtube"];
                 const SourceIcon = meta.icon;
@@ -603,7 +607,7 @@ export function ViralRadar({
                 return (
                   <div
                     key={idea.id}
-                    className="group flex flex-col gap-3 px-4 py-4 transition hover:bg-white/[0.018] sm:flex-row sm:items-start"
+                    className="group flex flex-col gap-2 px-4 py-3 transition hover:bg-white/[0.018] sm:flex-row sm:items-start"
                   >
                     <div className={cn("hidden h-9 w-9 shrink-0 place-items-center rounded-xl border sm:grid", meta.tone)}>
                       <SourceIcon className="h-4 w-4" />
@@ -827,6 +831,10 @@ export function ViralRadar({
             </div>
           )}
 
+          <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] px-4 py-3">
+            <span className="text-[10px] text-white/40">Showing {Math.min(visibleCount, ideas.length)} of {ideas.length} stories · highest score first</span>
+            {visibleCount < ideas.length ? <Button variant="ghost" onClick={() => setVisibleCount(count => count + 12)}>Show more</Button> : null}
+          </div>
           <div className="flex items-center justify-between border-t border-white/[0.06] bg-black/15 px-4 py-2.5 text-[9px] text-white/25">
             <span className="flex items-center gap-1.5">
               <Radio className="h-2.5 w-2.5" />

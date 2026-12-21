@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Activity, ArrowUpRight, Film, Play, Radio, ShieldCheck, Sparkles, Youtube } from "lucide-react";
+import { ArrowUpRight, Film, ShieldCheck, Sparkles } from "lucide-react";
 import type { Snapshot } from "@/lib/types";
-import { AuroraStageBackground, KineticCounter, MagneticActionButton, Tilt3DCard } from "./studio-motion";
+import { AuroraStageBackground, KineticCounter, Tilt3DCard } from "./studio-motion";
 
 interface Heartbeat {
   running?: boolean;
@@ -16,10 +16,9 @@ interface Heartbeat {
 }
 
 /** Compact, studio-first control deck. No billboard hero, no duplicate publish controls. */
-export function StudioControlDeck({ snapshot, busy, settingsBusy, onProduce, onCycle, onAutoPublish, onSyncViews }: {
+export function StudioControlDeck({ snapshot, busy, settingsBusy, onCycle, onAutoPublish }: {
   snapshot: Snapshot; busy: boolean; settingsBusy: boolean;
-  onProduce: () => void; onCycle: () => void; onAutoPublish: (value: boolean) => void;
-  onSyncViews: () => void;
+  onCycle: () => void; onAutoPublish: (value: boolean) => void;
 }) {
   const [health, setHealth] = useState<Heartbeat | null>(null);
   const [checkedAt, setCheckedAt] = useState<string>("");
@@ -54,22 +53,13 @@ export function StudioControlDeck({ snapshot, busy, settingsBusy, onProduce, onC
     <section className="studio-overview" aria-label="Autonomous Shorts Studio control deck">
       <div className="control-deck">
         <AuroraStageBackground />
-        <div className="deck-topbar">
-          <div className="deck-brand"><span className="deck-mark"><Play size={13} fill="currentColor" /></span><strong>klipr.</strong><small>Studio</small></div>
-          <div className="deck-pills">
-            <span className={ready ? "deck-pill ok" : "deck-pill warn"}><Activity size={12} /> {heartbeatLabel}{checkpoint?.rss_mb ? <em>{checkpoint.rss_mb} MB</em> : null}</span>
-            <span className={snapshot.settings.youtube_connected ? "deck-pill ok" : "deck-pill warn"}><Youtube size={12} /> {snapshot.settings.youtube_connected ? "YouTube connected" : "YouTube offline"}</span>
-            <button type="button" className="deck-pill action" onClick={onSyncViews}><Radio size={12} /> Sync Views{syncedAt ? <em>{new Date(syncedAt).toLocaleTimeString()}</em> : null}</button>
-          </div>
-          <MagneticActionButton onClick={onProduce} disabled={busy || Boolean(health?.busy)}><Play size={14} /> Produce Now</MagneticActionButton>
-        </div>
         <div className="deck-grid">
           <Tilt3DCard className="deck-card deck-primary">
             <span className="deck-eyebrow"><Sparkles size={13} /> Cinematic Story V2</span>
             <h1>Autonomous Shorts Studio</h1>
             <p>Queued stories become grounded 720p · 24fps Shorts with FLUX.2 Klein plates, Gemini 3.8 Hindi TTS and FFmpeg captions.</p>
             <div className="deck-badges"><span>720p · 24fps</span><span>cinematic_story_v2</span><span>FLUX.2 Klein 4B · Gemini 3.8 TTS · FFmpeg</span><span>{queued} sources queued</span></div>
-            <div className="deck-actions"><MagneticActionButton onClick={onProduce} disabled={busy || Boolean(health?.busy)}><Play size={14} /> Produce Now</MagneticActionButton><button type="button" className="deck-secondary" onClick={onCycle} disabled={busy || Boolean(health?.busy)}>Run Cycle <ArrowUpRight size={13} /></button></div>
+            <div className="deck-actions"><button type="button" className="deck-secondary" onClick={onCycle} disabled={busy || Boolean(health?.busy)}>Run Cycle <ArrowUpRight size={13} /></button></div>
           </Tilt3DCard>
           <Tilt3DCard className="deck-card deck-stats">
             <span className="deck-eyebrow"><Film size={13} /> Screening Room</span>
@@ -81,7 +71,7 @@ export function StudioControlDeck({ snapshot, busy, settingsBusy, onProduce, onC
             <span className="deck-eyebrow"><ShieldCheck size={13} /> Single publishing control</span>
             <strong>{snapshot.settings.v2_auto_publish ? "Live Auto-Publish ON" : "Review Mode — Auto-Publish OFF"}</strong>
             <label className="deck-switch"><input type="checkbox" checked={snapshot.settings.v2_auto_publish === true} disabled={settingsBusy} onChange={e => onAutoPublish(e.target.checked)} /><i aria-hidden="true" /><span>{snapshot.settings.v2_auto_publish ? "V2 drafts publish automatically" : "V2 drafts stay in review until you approve"}</span></label>
-            <small>{checkedAt ? `Heartbeat ${checkedAt}` : "Connecting to engine"}{checkpoint ? ` · ${checkpoint.stage} ${checkpoint.rss_mb ?? "?"} MB` : ""}</small>
+            <small>{checkedAt ? `Heartbeat ${checkedAt}` : "Connecting to engine"}{typeof checkpoint?.rss_mb === "number" && Number.isFinite(checkpoint.rss_mb) ? ` · ${checkpoint.stage} ${checkpoint.rss_mb} MB` : ""}</small>
           </Tilt3DCard>
         </div>
       </div>

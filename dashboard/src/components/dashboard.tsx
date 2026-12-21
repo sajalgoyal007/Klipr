@@ -508,17 +508,17 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
             return Boolean(c && typeof c === "object" && "v2_rss_checkpoint" in c);
           });
           const cp = (log?.checks as Record<string, any> | undefined)?.v2_rss_checkpoint;
-          return cp ? `${String(cp.stage ?? "stage")} ${cp.rss_mb ?? "?"} MB` : null;
+          return typeof cp?.rss_mb === "number" && Number.isFinite(cp.rss_mb)
+            ? `${String(cp.stage ?? "stage").replaceAll("_", " ")} ${cp.rss_mb} MB` : null;
         })()}
         onProduce={() => void produceNow()}
         onSyncViews={() => void withBusy("metrics-sync", () => apiFetch("/api/metrics/sync", { method: "POST", body: "{}" }), "Live YouTube stats synced.")}
       />
 
       <StudioControlDeck snapshot={snapshot} busy={busyKeys.has("produce-now") || busyKeys.has("schedule-cycle")}
-        settingsBusy={busyKeys.has("settings")} onProduce={() => void produceNow()}
+        settingsBusy={busyKeys.has("settings")}
         onCycle={() => void withBusy("schedule-cycle", () => apiFetch("/api/autopilot", { method: "POST" }), "Schedule cycle started. Follow the live pipeline.")}
-        onAutoPublish={(value) => void changeV2AutoPublish(value)}
-        onSyncViews={() => void withBusy("metrics-sync", () => apiFetch("/api/metrics/sync", { method: "POST", body: "{}" }), "Live YouTube stats synced.")} />
+        onAutoPublish={(value) => void changeV2AutoPublish(value)} />
 
       {setupIssue ? (
         <div className="mx-auto max-w-[1500px] px-4 pt-5 sm:px-6">
