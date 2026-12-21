@@ -145,8 +145,12 @@ class Config:
             "https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-xl-base-1.0",
         )
     )
-    cf_account_id: str = field(default_factory=lambda: _env("CF_ACCOUNT_ID"))
-    cf_api_token: str = field(default_factory=lambda: _env("CF_API_TOKEN"))
+    cf_account_id: str = field(
+        default_factory=lambda: _env("CF_ACCOUNT_ID") or _env("CLOUDFLARE_ACCOUNT_ID")
+    )
+    cf_api_token: str = field(
+        default_factory=lambda: _env("CF_API_TOKEN") or _env("CLOUDFLARE_API_TOKEN")
+    )
     # Slow anonymous queues are opt-in. Local craft frames need no image API.
     horde_enabled: bool = field(
         default_factory=lambda: _env_bool("HORDE_ENABLED", False)

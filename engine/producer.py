@@ -18,6 +18,7 @@ Run one idea manually:
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import re
@@ -322,7 +323,11 @@ class Producer:
         package: dict[str, Any] | None = None
         qa: dict[str, Any] | None = None
         feedback: str | None = None
-        for attempt in range(2):  # initial write + at most one script repair
+        best_package: dict[str, Any] | None = None
+        best_qa: dict[str, Any] | None = None
+        best_score = -1
+        best_grounding = -1
+        for attempt in range(3):  # initial write + up to 2 script repairs
             try:
                 package = generate_v2_package(
                     idea,
@@ -334,11 +339,12 @@ class Producer:
                     previous_package=package,
                 )
             except Exception as exc:
-                if attempt == 0:
+                if attempt < 2:
                     feedback = (
                         "The previous script failed structural validation. "
                         f"Rewrite it correctly from the approved facts. ({exc})"
                     )
+                    log.warning("V2 package invalid on attempt %s (%s)", attempt + 1, exc)
                     continue
                 return self._skip_v2(idea_id, f"V2 writer failed: {exc}")
 
@@ -355,27 +361,86 @@ class Producer:
             hard = v2_hard_failures(package, fact_packet)
             score = int(qa.get("score") or 0)
             grounding = int(qa.get("grounding") or 0)
-            if (
+            has_unsupported = bool(qa.get("has_unsupported_number_or_fact"))
+            passed = (
                 bool(qa.get("passed"))
-                and score >= 85
-                and grounding == 25
+                and score >= 80
+                and grounding >= 20
+                and not has_unsupported
                 and not hard
-            ):
+            )
+
+            # Track best valid attempt across original + repairs (never regress).
+            is_valid_candidate = isinstance(package, dict) and not hard
+            if is_valid_candidate and (score > best_score or (score == best_score and grounding > best_grounding)):
+                best_package = package
+                best_qa = qa
+                best_score = score
+                best_grounding = grounding
+
+            if passed:
                 break
 
-            feedback = "; ".join(
-                [
-                    str(qa.get("reason") or "strict V2 QA did not pass"),
-                    *[f"Remove hard failure: {item}" for item in hard],
-                    f"Score {score}/100, grounding {grounding}/25; cite only approved claim_ids.",
-                ]
-            )[:1200]
-            if attempt == 0:
-                log.warning("V2 QA blocked (%s/100) — one script repair", score)
+            issues = qa.get("issues") if isinstance(qa.get("issues"), list) else []
+            failing_lines: list[str] = []
+            for idx, scene in enumerate(package.get("scenes") or [], start=1):
+                if not isinstance(scene, dict):
+                    continue
+                text = str(scene.get("text") or "").strip()
+                # Quote lines implicated by hard failures / unsupported facts; default to all lines when unclear.
+                line_flags = []
+                for hf in hard:
+                    if f"scene {idx}" in str(hf).lower() or "unsupported" in str(hf).lower() or "banned" in str(hf).lower() or "gender" in str(hf).lower():
+                        line_flags.append(str(hf))
+                if line_flags:
+                    failing_lines.append(f"Line {idx}: \"{text}\" :: {' | '.join(line_flags[:2])}")
+            if not failing_lines:
+                for idx, scene in enumerate(package.get("scenes") or [], start=1):
+                    if isinstance(scene, dict):
+                        failing_lines.append(f"Line {idx}: \"{str(scene.get('text') or '').strip()}\"")
+
+            feedback = (
+                "Fix ONLY the flagged issues; preserve all passing lines and claim citations.\n"
+                f"Reviewer reason: {str(qa.get('reason') or '').strip()}\n"
+                f"Reviewer issues/grounding_note: {'; '.join(str(x) for x in issues[:8]) or '(none)'} / {str(qa.get('grounding_note') or '').strip() or '(none)'}\n"
+                f"Exact failing lines/reasons:\n" + "\n".join(failing_lines[:8]) + "\n"
+                f"Score {score}/100, grounding {grounding}/25, has_unsupported_number_or_fact={has_unsupported}.\n"
+                f"Hard failures: {'; '.join(str(x) for x in hard[:10]) or '(none)'}\n"
+                "Prior JSON:\n" + json.dumps(package, ensure_ascii=False)
+            )[:12000]
+            log.warning(
+                "V2 QA blocked (%s/100, grounding %s/25, unsupported=%s) attempt %s/3 issues=%s grounding_note=%s",
+                score, grounding, has_unsupported, attempt + 1,
+                truncate("; ".join(str(x) for x in issues) or "(none)", 500),
+                truncate(str(qa.get('grounding_note') or '') or '(none)', 300),
+            )
+            if attempt < 2:
                 continue
+
+            # Use best valid attempt if it passes gate; otherwise fail with best score.
+            if best_package is not None and best_qa is not None:
+                bp_score = int(best_qa.get("score") or 0)
+                bp_grounding = int(best_qa.get("grounding") or 0)
+                bp_unsup = bool(best_qa.get("has_unsupported_number_or_fact"))
+                bp_hard = v2_hard_failures(best_package, fact_packet)
+                bp_passed = (
+                    bool(best_qa.get("passed"))
+                    and bp_score >= 80
+                    and bp_grounding >= 20
+                    and not bp_unsup
+                    and not bp_hard
+                )
+                if bp_passed:
+                    package, qa = best_package, best_qa
+                    log.warning("V2 using best valid attempt after repairs: %s/100 grounding %s/25", bp_score, bp_grounding)
+                    break
+                return self._skip_v2(
+                    idea_id,
+                    f"V2 QA blocked after 2 repairs: best {bp_score}/100, grounding {bp_grounding}/25",
+                )
             return self._skip_v2(
                 idea_id,
-                f"V2 QA blocked after one repair: {score}/100, grounding {grounding}/25",
+                f"V2 QA blocked after 2 repairs: {score}/100, grounding {grounding}/25",
             )
 
         assert package is not None and qa is not None

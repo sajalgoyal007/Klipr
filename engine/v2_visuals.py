@@ -83,9 +83,19 @@ _PROMPT_FIELDS = (
 
 
 def _cf_value(name: str, config: Config) -> str:
-    """Read a Cloudflare credential from the config, then the environment."""
+    """Read a Cloudflare credential from config, then env (supports CF/CLOUDFLARE aliases)."""
     value = str(getattr(config, name, "") or "").strip()
-    return value or str(os.getenv(name.upper(), "") or "").strip()
+    if value:
+        return value
+    aliases = {
+        "cf_account_id": ("CF_ACCOUNT_ID", "CLOUDFLARE_ACCOUNT_ID"),
+        "cf_api_token": ("CF_API_TOKEN", "CLOUDFLARE_API_TOKEN"),
+    }
+    for env_name in aliases.get(name, (name.upper(),)):
+        env_value = str(os.getenv(env_name, "") or "").strip()
+        if env_value:
+            return env_value
+    return ""
 
 
 def _flux_url(model: str, config: Config = CFG) -> str:
@@ -301,7 +311,8 @@ def _generate_one(
     token = _cf_value("cf_api_token", config)
     if not account or not token:
         raise RuntimeError(
-            "Cloudflare FLUX needs CF_ACCOUNT_ID and CF_API_TOKEN in engine/.env"
+            "Cloudflare FLUX needs CF_ACCOUNT_ID/CLOUDFLARE_ACCOUNT_ID and "
+            "CF_API_TOKEN/CLOUDFLARE_API_TOKEN (env or engine/.env)"
         )
     timeout = max(30, int(getattr(config, "web_ai_timeout", 90) or 90))
     errors: list[str] = []

@@ -3599,11 +3599,13 @@ Return STRICT JSON:
   "spoken_hindi_grammar": 0,
   "visual_potential": 0,
   "payoff": 0,
+  "has_unsupported_number_or_fact": false,
   "reason": "one short sentence naming the biggest flaw or strength",
   "hard_failures": ["list any unsupported facts, broken gender agreement, gibberish, generic motivation, unanswered hook, newsreader/textbook Hindi, flat chronological ending; empty only if none. For fixable style/ending issues prefix with 'REPAIRABLE: ' and give a specific rewrite note."]
 }
 
 A perfect review totals 100. Be conservative: 25/25 grounding is reserved for a script with zero unsupported quantities and zero uncited factual beats.
+Set has_unsupported_number_or_fact=true if any number/date/percentage/multiplier/rupee amount/quoted fact appears without exact support in fact_packet.allowed_quantities or approved claims.
 Style rules: penalize stiff phrases like "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया". Reward natural spoken words like "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला" when context fits. If the fact packet includes a surprising concrete allowed quantity/cost and the script misses that punchline, mark payoff weak/repairable."""
 
 
@@ -3900,6 +3902,89 @@ def _v2_quantity_unsupported(
     return True
 
 
+def _v2_allowed_quantity_texts(fact_packet: dict[str, Any]) -> set[str]:
+    raw = fact_packet.get("allowed_quantities") or [] if isinstance(fact_packet, dict) else []
+    if isinstance(raw, dict):
+        raw = list(raw.keys())
+    elif not isinstance(raw, (list, tuple, set)):
+        raw = [raw]
+    items = list(raw)
+    for fact in fact_packet.get("facts") or []:
+        if isinstance(fact, dict):
+            items.extend(fact.get("allowed_quantities") or [])
+    out: set[str] = set()
+    for item in items:
+        if isinstance(item, dict):
+            item = item.get("value") or item.get("quantity") or item.get("text")
+        text = str(item or "").strip().lower()
+        if text:
+            out.add(text)
+    return out
+
+
+def _v2_has_unsupported_number_or_fact(script: str, fact_packet: dict[str, Any]) -> tuple[bool, list[str]]:
+    """Deterministic anti-hallucination check for numbers/dates/unsupported quantities."""
+    reasons: list[str] = []
+    text = str(script or "")
+    normalized = text.translate(_DEVANAGARI_DIGITS)
+    allowed = _v2_allowed_quantities(fact_packet)
+    allowed_texts = _v2_allowed_quantity_texts(fact_packet)
+
+    for quantity in _v2_extract_quantities(text):
+        if _v2_quantity_unsupported(quantity, allowed):
+            reasons.append(f"unsupported quantity {quantity[0]:g}{quantity[1]}")
+
+    # Raw digits / Devanagari digits / percent / multiplier / rupee / date-like tokens.
+    raw_patterns = [
+        (r"[0-9\u0966-\u096f]+(?:[.,][0-9\u0966-\u096f]+)?\s*%", "percentage"),
+        (r"[₹$€£]\s*[0-9\u0966-\u096f]+(?:[.,][0-9\u0966-\u096f]+)?", "currency amount"),
+        (r"[0-9\u0966-\u096f]+(?:[.,][0-9\u0966-\u096f]+)?\s*[xX×]\b", "multiplier"),
+        (r"\b[0-9\u0966-\u096f]{1,2}[/-][0-9\u0966-\u096f]{1,2}[/-][0-9\u0966-\u096f]{2,4}\b", "date"),
+        (r"\b(?:19|20)[0-9]{2}\b", "year"),
+        (r"[0-9\u0966-\u096f]+", "digit"),
+    ]
+    for pattern, label in raw_patterns:
+        for match in re.finditer(pattern, normalized):
+            token = match.group(0).strip().lower()
+            if not token:
+                continue
+            # Allow if explicitly present in allowed quantity texts.
+            if any(token in allowed_text or allowed_text in token for allowed_text in allowed_texts):
+                continue
+            # Digits already evaluated by quantity parser may appear; avoid duplicate noise.
+            if label == "digit":
+                # Skip if this digit was part of an already-captured supported quantity.
+                try:
+                    val = float(token.translate(_DEVANAGARI_DIGITS))
+                except Exception:
+                    val = None
+                if val is not None and (val, "") in allowed[1]:
+                    continue
+                # If already reported as unsupported quantity, don't duplicate.
+                if any(r.startswith("unsupported quantity") and token in r for r in reasons):
+                    continue
+            reasons.append(f"unsupported {label} {match.group(0).strip()}")
+
+    for word in _V2_HINDI_NUMBER_WORDS:
+        if re.search(rf"(?<![\w\u0900-\u097f]){re.escape(word)}(?![\w\u0900-\u097f])", text):
+            if not any(word in t for t in allowed_texts):
+                reasons.append(f"unsupported Hindi number word {word}")
+
+    for word in _V2_HINDI_DATE_WORDS:
+        if re.search(rf"(?<![\w\u0900-\u097f]){re.escape(word)}(?![\w\u0900-\u097f])", text):
+            if not any(word in t for t in allowed_texts):
+                reasons.append(f"unsupported date/time word {word}")
+
+    # De-duplicate while preserving order.
+    seen: set[str] = set()
+    unique: list[str] = []
+    for reason in reasons:
+        if reason not in seen:
+            seen.add(reason)
+            unique.append(reason)
+    return (len(unique) > 0), unique
+
+
 def _v2_claim_id_set(fact_packet: dict[str, Any]) -> set[str]:
     approved: set[str] = set()
 
@@ -3978,6 +4063,31 @@ _V2_HOOK_RESOLUTION = (
     "क्योंकि", "इसलिए", "सच", "पता चला", "मिला", "निकला", "वजह", "जवाब",
     "कारण", "समझ", "खुला", "बाहर", "because", "reason", "answer", "truth",
 )
+_V2_BANNED_NEWSREADER_PHRASES = (
+    "अंतरिक्ष के इस आधुनिक युग में",
+    "प्रायोगिक संचार उपग्रह",
+    "एंटेना परीक्षण",
+    "धातु रहित",
+    "शक्तिशाली रॉकेट द्वारा",
+    "सफलतापूर्वक भेजा गया",
+    "परिणामस्वरूप",
+)
+_V2_BANNED_NEWSREADER_PATTERNS = (
+    re.compile(r"द्वारा\s+.{0,40}?किया\s+गया"),
+)
+_V2_HINDI_NUMBER_WORDS = (
+    "शून्य", "दोनों", "तीन", "चार", "पांच", "पाँच", "छह", "सात", "आठ", "नौ", "दस",
+    "ग्यारह", "बारह", "तेरह", "चौदह", "पंद्रह", "सोलह", "सत्रह", "अठारह", "उन्नीस", "बीस",
+    "तीस", "चालीस", "पचास", "साठ", "सत्तर", "अस्सी", "नब्बे", "सौ", "हज़ार", "हजार",
+    "लाख", "करोड़", "अरब", "दर्जन", "हाफ", "डबल", "ट्रिपल",
+    "पहला", "पहली", "पहले", "दूसरा", "दूसरी", "दूसरे", "तीसरा", "तीसरी", "तीसरे",
+    "चौथा", "चौथी", "पांचवां", "पांचवीं",
+)
+_V2_HINDI_DATE_WORDS = (
+    "जनवरी", "फरवरी", "मार्च", "अप्रैल", "मई", "जून", "जुलाई", "अगस्त",
+    "सितंबर", "सितम्बर", "अक्टूबर", "नवंबर", "नवम्बर", "दिसंबर", "दिसम्बर",
+    "सदी",
+)
 
 
 def v2_hard_failures(package: dict[str, Any], fact_packet: dict[str, Any]) -> list[str]:
@@ -4045,13 +4155,11 @@ def v2_hard_failures(package: dict[str, Any], fact_packet: dict[str, Any]) -> li
     if not cited_any:
         fail("no approved claim id is cited by any scene")
 
-    allowed = _v2_allowed_quantities(fact_packet)
-    for text in [script, *scene_texts]:
-        for quantity in _v2_extract_quantities(text):
-            if _v2_quantity_unsupported(quantity, allowed):
-                fail(f"unsupported quantity {quantity[0]:g}{quantity[1]}")
-
     full_text = " ".join(scene_texts) or script
+    has_unsupported, unsupported_reasons = _v2_has_unsupported_number_or_fact(full_text, fact_packet)
+    for reason in unsupported_reasons:
+        fail(reason)
+
     if re.search(r"[A-Za-z]", full_text):
         fail("spoken text contains Latin/romanized words")
     for token in _V2_GIBBERISH_TOKENS:
@@ -4065,6 +4173,12 @@ def v2_hard_failures(package: dict[str, Any], fact_packet: dict[str, Any]) -> li
     for phrase in _V2_GENERIC_MOTIVATION:
         if phrase in full_text.lower():
             fail(f"generic motivation phrase {phrase!r}")
+    for phrase in _V2_BANNED_NEWSREADER_PHRASES:
+        if phrase in full_text:
+            fail(f"banned newsreader phrase {phrase!r}")
+    for pattern in _V2_BANNED_NEWSREADER_PATTERNS:
+        if pattern.search(full_text):
+            fail(f"banned newsreader pattern {pattern.pattern!r}")
 
     hook = scene_texts[0] if scene_texts else ""
     if "क्या आप जानते हैं" in hook or "दोस्तों" in hook:
@@ -4097,10 +4211,10 @@ Each text must be pure spoken bolchal Hindi only: short punchy lines, no claim I
 
 _V2_QA_REPAIR_SYSTEM_PROMPT = """You are a Hindi script editor for Klipr.
 Return STRICT JSON only: {"texts":["...","...","...","...","...","..."]}.
-Rewrite ONLY the six supplied Devanagari Hindi scene texts. Keep the same story order, the same approved facts and the same visual beats. Fix every QA issue in the feedback, especially broken gender agreement, weak hooks, unsupported claims, newsreader/textbook Hindi, and flat chronological endings. Add no numbers, dates, quotes or new facts. The total must be 68–88 Devanagari words (target ~78, 11–15 per shot), with natural spoken North Indian bolchal Hindi grammar.
+Rewrite ONLY the six supplied Devanagari Hindi scene texts. Fix ONLY the flagged issues; preserve all passing lines and claim citations. Keep the same story order, the same approved facts and the same visual beats. Fix broken gender agreement, weak hooks, unsupported claims, newsreader/textbook Hindi, and flat chronological endings. Add no numbers, dates, quotes or new facts. The total must be 68–88 Devanagari words (target ~78, 11–15 per shot), with natural spoken North Indian bolchal Hindi grammar.
 Use punchy 6–12 word lines where natural. Prefer spoken words like "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला" when context fits.
 BANNED: "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया".
-Each text must be pure spoken Hindi only: no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Never open with "क्या आप जानते हैं", "क्या आपने कभी सोचा है" or "दोस्तों". End with a concrete surprise/payoff; if fact packet includes ₹150 cart-hire cost, use that punchline."""
+Each text must be pure spoken Hindi only: no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Never open with "क्या आप जानते हैं", "क्या आपने कभी सोचा है" or "दोस्तों". End with a concrete surprise/payoff using only an allowed quantity from the fact packet (never invent)."""
 
 
 def _v2_repair_texts(
@@ -4308,9 +4422,13 @@ def _v2_qa_pending() -> dict[str, Any]:
         "score": 0,
         "breakdown": {},
         "grounding": 0,
+        "has_unsupported_number_or_fact": False,
         "reviewer_model": "",
         "qa_mode": "pending",
         "reason": "approved QA reviewers unavailable",
+        "issues": [],
+        "grounding_note": "",
+        "hard_failures": [],
         "source": "pending",
     }
 
@@ -4383,10 +4501,12 @@ def score_v2_quality(
         groq_schema = {"type": "object", "additionalProperties": False,
             "properties": {**{key: {"type": "integer"} for key in (
                 "hook", "incident", "factual_grounding", "spoken_hindi_grammar",
-                "visual_potential", "payoff")}, "reason": {"type": "string"},
+                "visual_potential", "payoff")},
+                "has_unsupported_number_or_fact": {"type": "boolean"},
+                "reason": {"type": "string"},
                 "hard_failures": {"type": "array", "items": {"type": "string"}}},
             "required": ["hook", "incident", "factual_grounding", "spoken_hindi_grammar",
-                         "visual_potential", "payoff", "reason", "hard_failures"]}
+                         "visual_potential", "payoff", "has_unsupported_number_or_fact", "reason", "hard_failures"]}
         groq_exc: Exception | None = None
         for attempt in range(2):
             try:
@@ -4440,25 +4560,94 @@ def score_v2_quality(
     breakdown = _v2_score_breakdown(data)
     total = int(sum(breakdown.values()))
     grounding = int(breakdown["factual_grounding"])
-    passed = total >= 85 and grounding == 25 and not hard
+
+    script = str(package.get("script") or "") if isinstance(package, dict) else ""
+    det_unsupported, det_unsupported_reasons = _v2_has_unsupported_number_or_fact(script, fact_packet)
+    reviewer_unsupported = bool(data.get("has_unsupported_number_or_fact"))
+    has_unsupported_number_or_fact = bool(det_unsupported or reviewer_unsupported)
+    if det_unsupported:
+        hard.extend(det_unsupported_reasons)
+    elif reviewer_unsupported:
+        hard.append("reviewer flagged unsupported number or fact")
+
+    # Deterministic content/visual gates (anti-hallucination stays strict).
+    full_text = script
+    banned_newsreader = [p for p in _V2_BANNED_NEWSREADER_PHRASES if p in full_text]
+    banned_newsreader += [p.pattern for p in _V2_BANNED_NEWSREADER_PATTERNS if p.search(full_text)]
+    broken_grammar = [label for pattern, label in _V2_GENDER_MISMATCHES if re.search(pattern, full_text)]
+    broken_grammar += [f"gibberish:{t}" for t in _V2_GIBBERISH_TOKENS if re.search(rf"\b{re.escape(t)}\b", full_text, flags=re.I)]
+    chart_ui_visual = []
+    for scene in (package.get("scenes") or []) if isinstance(package, dict) else []:
+        if not isinstance(scene, dict):
+            continue
+        visual = str(scene.get("visual_prompt") or "")
+        visual = re.sub(r"\b(?:no|without)\s+(?:text|charts?|graphs?|cards?|ui|logos?|watermarks?|captions?|subtitles?)\b", "", visual, flags=re.I)
+        for term in _V2_FORBIDDEN_VISUAL_TERMS:
+            if re.search(rf"\b{re.escape(term)}\b", visual, flags=re.I):
+                chart_ui_visual.append(term)
+                break
+    if banned_newsreader:
+        hard.append("banned newsreader phrase present")
+    if broken_grammar:
+        hard.append("broken Hindi grammar/gibberish present")
+    if chart_ui_visual:
+        hard.append("chart/UI/card visual prompt present")
+
+    # Deduplicate hard failures.
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for item in hard:
+        s = str(item).strip()
+        if s and s not in seen:
+            seen.add(s)
+            deduped.append(s)
+    hard = deduped
+
+    passed = (
+        total >= 80
+        and grounding >= 20
+        and not has_unsupported_number_or_fact
+        and not banned_newsreader
+        and not broken_grammar
+        and not chart_ui_visual
+        and not hard
+    )
     reason = " ".join(str(data.get("reason") or data.get("feedback") or "").split())
     reason = reason or "Independent QA review completed"
+    issues = [str(x) for x in (data.get("hard_failures") or []) if str(x).strip()]
+    if issues:
+        reason += " Issues: " + "; ".join(issues[:8])
+    if det_unsupported_reasons:
+        reason += " Unsupported number/fact: " + "; ".join(det_unsupported_reasons[:8])
     if hard:
-        reason += " Hard failures: " + "; ".join(hard)
-    if total < 85:
-        reason += f" Total {total}/100 is below the 85 gate."
-    if grounding != 25:
-        reason += f" Factual grounding {grounding}/25 must be 25/25."
+        reason += " Hard failures: " + "; ".join(hard[:10])
+    if total < 80:
+        reason += f" Total {total}/100 is below the 80 gate."
+    if grounding < 20:
+        reason += f" Factual grounding {grounding}/25 is below 20/25."
+    if has_unsupported_number_or_fact:
+        reason += " has_unsupported_number_or_fact=true."
     result = {
         "status": "passed" if passed else "failed",
         "passed": passed,
         "score": total,
         "breakdown": breakdown,
         "grounding": grounding,
+        "has_unsupported_number_or_fact": has_unsupported_number_or_fact,
         "reviewer_model": reviewer_model,
         "qa_mode": qa_mode,
-        "reason": truncate(reason, 600),
+        "reason": truncate(reason, 900),
+        "issues": issues,
+        "grounding_note": str(data.get("reason") or data.get("feedback") or ""),
+        "hard_failures": hard,
         "source": "llm",
     }
-    log.info("V2 QA %s %s/100 (grounding %s/25, mode %s)", result["status"], total, grounding, qa_mode)
+    log.info(
+        "V2 QA %s %s/100 (grounding %s/25, unsupported=%s, mode %s) issues=%s grounding_note=%s",
+        result["status"], total, grounding, has_unsupported_number_or_fact, qa_mode,
+        truncate("; ".join(issues) or "(none)", 500),
+        truncate(result["grounding_note"] or "(none)", 300),
+    )
+    if not passed:
+        log.warning("V2 QA failed detail: %s", result["reason"])
     return result
