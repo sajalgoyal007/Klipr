@@ -41,6 +41,7 @@ STORY_SOURCE_TYPES = frozenset({"story_bank", "hindustan", "wikipedia"})
 _FETCH_BUDGET = 2.0
 _DISCOVER_BUDGET = 3.5
 _MAX_EXCERPT = 900
+_MAX_SUPPORTING_SOURCES = 2
 _ROTATION_CURSOR = 0
 
 # Strict V2 denylist. Both scripts are checked; these topics never reach a
@@ -271,6 +272,196 @@ def _atomic_facts(text: Any, source_url: str, prefix: str, limit: int = 4) -> li
     return facts
 
 
+# ---------------------------------------------------------------------------
+# Hook-evidence gate
+# ---------------------------------------------------------------------------
+_HOOK_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "from", "that", "this", "into", "about",
+    "after", "before", "during", "their", "there", "these", "those", "was",
+    "were", "has", "have", "hindi", "shorts", "viral", "video", "story",
+})
+# Rendered-page chrome that must never become an approved claim.
+_WEB_CHROME_MARKERS = (
+    "-->", "outdated browser", "enable javascript", "invest now",
+    "diversify beyond", "utm_campaign", "market_status", "[direction]",
+    "array (", "subscribe now", "all rights reserved",
+)
+
+
+def _norm_match(value: Any) -> str:
+    """Normalise for evidence matching: case, punctuation and ₹-style symbols."""
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").lower())
+
+
+def _term_present(term: str, text: str) -> bool:
+    needle = _norm_match(term)
+    if not needle:
+        return True
+    haystack = _norm_match(text)
+    if needle.isdigit():
+        return re.search(rf"(?<!\d){re.escape(needle)}(?!\d)", haystack) is not None
+    return needle in haystack
+
+
+def hook_terms(entry: dict, title: str = "") -> list[str]:
+    """Core nouns/phrases that must be evidenced before a writer is called."""
+    entry = entry if isinstance(entry, dict) else {}
+    explicit = entry.get("hook_terms")
+    if isinstance(explicit, (list, tuple)):
+        terms = [str(item).strip() for item in explicit if str(item).strip()]
+        if terms:
+            return list(dict.fromkeys(terms))
+    tokens = re.findall(r"[A-Za-z0-9]+", str(title or entry.get("title") or "").lower())
+    derived = [token for token in tokens if len(token) >= 4 and token not in _HOOK_STOPWORDS]
+    return list(dict.fromkeys(derived))
+
+
+def missing_hook_terms(terms: list[str], packet: dict) -> list[str]:
+    """Return hook terms absent from the approved fact-packet statements."""
+    packet = packet if isinstance(packet, dict) else {}
+    statements = " ".join(
+        str(fact.get("statement") or "")
+        for fact in (packet.get("facts") or [])
+        if isinstance(fact, dict)
+    )
+    return [str(term) for term in (terms or []) if not _term_present(str(term), statements)]
+
+
+def _targeted_excerpt(text: Any, terms: list[str], limit: int = _MAX_EXCERPT) -> str:
+    """Keep paragraphs that actually mention the hook instead of intro boilerplate."""
+    clean = _clean_text(text, 200000)
+    if not clean:
+        return ""
+    needles = [needle for needle in (_norm_match(term) for term in (terms or [])) if needle]
+    if not needles:
+        return clean[:limit]
+    selected = []
+    for part in re.split(r"(?<=[.!?।])\s+", clean):
+        normalised = _norm_match(part)
+        if any(
+            (re.search(rf"(?<!\d){re.escape(n)}(?!\d)", normalised) is not None)
+            if n.isdigit() else (n in normalised)
+            for n in needles
+        ):
+            selected.append(part)
+    return " ".join(selected)[:limit] or clean[:limit]
+
+
+def _clean_supporting_facts(
+    fragment: str, url: str, terms: list[str], prefix: str
+) -> list[dict]:
+    """Only promote grounded, non-chrome paragraphs into approved facts."""
+    distinctive = [
+        term for term in (terms or [])
+        if str(term).strip().isdigit() or len(_norm_match(term)) >= 6
+    ]
+    kept: list[dict] = []
+    for fact in _atomic_facts(fragment, url, prefix, limit=24):
+        statement = str(fact.get("statement") or "")
+        lowered = statement.lower()
+        if any(marker in lowered for marker in _WEB_CHROME_MARKERS):
+            continue
+        if distinctive and not any(_term_present(term, statement) for term in distinctive):
+            continue
+        kept.append(fact)
+    return kept
+
+
+def _merge_facts(base: list[dict], extra: list[dict]) -> list[dict]:
+    """Append sourced facts without duplicating fact ids or statements."""
+    ids = {str(f.get("fact_id") or "") for f in base if isinstance(f, dict)}
+    statements = {_norm_match(f.get("statement")) for f in base if isinstance(f, dict)}
+    for fact in extra:
+        if not isinstance(fact, dict) or not fact.get("statement"):
+            continue
+        fid = str(fact.get("fact_id") or "")
+        statement = _norm_match(fact.get("statement"))
+        if fid in ids or (statement and statement in statements):
+            continue
+        base.append(fact)
+        ids.add(fid)
+        statements.add(statement)
+    return base
+
+
+def _supporting_packet_part(
+    entry: dict, terms: list[str], primary_url: str
+) -> tuple[list[dict], list[str], list[str]]:
+    """Fetch a bounded set of corroborating URLs for the title's hook terms."""
+    candidates: list[str] = []
+    for raw in list((entry or {}).get("supporting_source_urls") or []):
+        url = _safe_url(raw)
+        if url and url != primary_url and url not in candidates:
+            candidates.append(url)
+    candidates = candidates[:_MAX_SUPPORTING_SOURCES]
+    facts: list[dict] = []
+    fragments: list[str] = []
+    checked: list[str] = []
+    for url in candidates:
+        checked.append(url)
+        try:
+            raw_text = _get(url)
+        except Exception as exc:
+            log.info("Supporting source unavailable (%s): %s", url, type(exc).__name__)
+            continue
+        fragment = _targeted_excerpt(raw_text, terms)
+        if fragment:
+            fragments.append(f"[{url}] {fragment}")
+            _merge_facts(
+                facts,
+                _clean_supporting_facts(
+                    fragment, url, terms, f"support-{_slug(url, 16)}"
+                ),
+            )
+    return facts, fragments, checked
+
+
+def enrich_fact_packet(entry: dict, packet: dict) -> dict:
+    """One bounded second-pass enrichment when hook facts are still missing."""
+    entry = entry if isinstance(entry, dict) else {}
+    enriched = dict(packet) if isinstance(packet, dict) else {}
+    title = str(entry.get("title") or enriched.get("topic") or "")
+    terms = hook_terms(entry, title)
+    checked = {str(url) for url in (enriched.get("supporting_sources_checked") or [])}
+    urls: list[str] = []
+    for raw in list(entry.get("supporting_source_urls") or []) + list(enriched.get("source_urls") or []):
+        url = _safe_url(raw)
+        if url and url not in urls:
+            urls.append(url)
+    fragments: list[str] = []
+    extra_facts: list[dict] = []
+    for url in urls[:_MAX_SUPPORTING_SOURCES + 2]:
+        if url in checked:
+            continue
+        checked.add(url)
+        try:
+            raw_text = _get(url)
+        except Exception as exc:
+            log.info("Enrichment source unavailable (%s): %s", url, type(exc).__name__)
+            continue
+        fragment = _targeted_excerpt(raw_text, terms, _MAX_EXCERPT * 2) or _clean_text(raw_text, _MAX_EXCERPT)
+        if fragment:
+            fragments.append(f"[{url}] {fragment}")
+            _merge_facts(
+                extra_facts,
+                _clean_supporting_facts(
+                    fragment, url, terms, f"support-{_slug(url, 16)}"
+                ),
+            )
+    _merge_facts(enriched.setdefault("facts", []), extra_facts)
+    enriched["claims"] = list(enriched.get("facts") or [])
+    if fragments:
+        enriched["source_excerpt"] = (
+            str(enriched.get("source_excerpt") or "") + "\n" + " ".join(fragments)
+        ).strip()
+    enriched["source_urls"] = list(dict.fromkeys(
+        str(url) for url in list(enriched.get("source_urls") or []) + sorted(checked) if url
+    ))
+    enriched["supporting_sources_checked"] = sorted(checked)
+    enriched["enriched_hook_terms"] = terms
+    return enriched
+
+
 def _packet_from_entry(entry: dict, *, fetch: bool = True) -> dict:
     """Build an evidence packet from an entry; optionally fetch its source text."""
     entry = entry if isinstance(entry, dict) else {}
@@ -280,22 +471,26 @@ def _packet_from_entry(entry: dict, *, fetch: bool = True) -> dict:
     kind = "folklore" if str(entry.get("kind") or "").strip().lower() == "folklore" else "documented"
     topic = title or "unknown topic"
     prefix = _slug(str(entry.get("id") or title))
+    terms = hook_terms(entry, title)
 
     excerpt = ""
     if fetch and source_url:
         try:
-            excerpt = _clean_text(_get(source_url), _MAX_EXCERPT)
+            excerpt = _targeted_excerpt(_get(source_url), terms)
         except Exception as exc:
             log.info("Fact source unavailable (%s): %s", prefix, type(exc).__name__)
 
     # Curated story-bank facts always win over text scraped from the page.
+    # Every curated fact is kept — the hook/incident detail is often the last one.
     facts: list[dict] = []
     curated = entry.get("facts")
-    for index, item in enumerate(list(curated or [])[:4]):
+    for index, item in enumerate(list(curated or [])):
         statement = item.get("statement") if isinstance(item, dict) else item
         fact_url = _safe_url(item.get("source_url")) if isinstance(item, dict) else source_url
         fact_url = fact_url or source_url
-        if fetch and fact_url != source_url:
+        if fetch and fact_url != source_url and fact_url not in {
+            _safe_url(u) for u in (entry.get("supporting_source_urls") or [])
+        }:
             try:
                 _clean_text(_get(fact_url), _MAX_EXCERPT)
             except Exception:
@@ -309,10 +504,19 @@ def _packet_from_entry(entry: dict, *, fetch: bool = True) -> dict:
     if not facts:
         facts = _atomic_facts(excerpt, source_url, prefix)
 
+    support_facts: list[dict] = []
+    support_fragments: list[str] = []
+    support_urls: list[str] = []
+    if fetch:
+        support_facts, support_fragments, support_urls = _supporting_packet_part(
+            entry, terms, source_url
+        )
+        _merge_facts(facts, support_facts)
+    full_excerpt = " ".join(part for part in [excerpt] + support_fragments if part)
+
     primary = facts[0] if facts else {}
     source_urls = [source_url] if source_url else []
-    for fact in facts:
-        url = fact.get("source_url")
+    for url in support_urls + [fact.get("source_url") for fact in facts]:
         if url and url not in source_urls:
             source_urls.append(url)
     return {
@@ -326,7 +530,8 @@ def _packet_from_entry(entry: dict, *, fetch: bool = True) -> dict:
         "topic": topic,
         "facts": facts,
         "claims": facts,
-        "source_excerpt": excerpt,
+        "source_excerpt": full_excerpt,
+        "hook_terms": terms,
     }
 
 

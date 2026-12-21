@@ -35,7 +35,13 @@ from urllib.parse import urlparse
 from animator import scene_durations
 from brain import Brain, infer_niche, topic_hash
 from captions import align_words
-from cloud_scout import load_story_bank, retrieve_fact_packet
+from cloud_scout import (
+    enrich_fact_packet,
+    hook_terms,
+    load_story_bank,
+    missing_hook_terms,
+    retrieve_fact_packet,
+)
 from config import CFG, Config
 from controller import QAController
 from db import Database, next_posting_slot
@@ -158,6 +164,36 @@ def _word_timings(
     return transcribe_words(audio_path, boundaries, config)
 
 
+def _v2_story_entry(idea: dict[str, Any]) -> dict[str, Any] | None:
+    """Find the curated bank entry for an idea, allowing suffixed source ids."""
+    source_id = re.sub(
+        r"[^a-z0-9]+", "-", str(idea.get("source_video_id") or "").lower()
+    ).strip("-")
+    title_key = re.sub(r"[^a-z0-9]+", "", str(idea.get("title") or "").lower())
+    for entry in load_story_bank():
+        entry_id = re.sub(
+            r"[^a-z0-9]+", "-", str(entry.get("id") or "").lower()
+        ).strip("-")
+        if entry_id and (
+            source_id == entry_id
+            or source_id.startswith(entry_id + "-fresh-")
+        ):
+            return entry
+        entry_title = re.sub(
+            r"[^a-z0-9]+", "", str(entry.get("title") or "").lower()
+        )
+        if title_key and entry_title and title_key == entry_title:
+            return entry
+    return None
+
+
+def _blocking_missing_hook_terms(
+    terms: list[str], packet: dict[str, Any], strict: bool
+) -> list[str]:
+    """Require every selected hook term, not just the story's subject name."""
+    return missing_hook_terms(terms, packet)
+
+
 def _v2_fact_packet(idea: dict[str, Any]) -> dict[str, Any]:
     """Return an approved fact packet, fetching the source text if necessary."""
     metadata = idea.get("metadata") if isinstance(idea.get("metadata"), dict) else {}
@@ -176,34 +212,32 @@ def _v2_fact_packet(idea: dict[str, Any]) -> dict[str, Any]:
     # The live pre-v10 schema stores story-bank rows with source_type="news".
     # Always fold the curated, sourced facts back in so the writer can cite the
     # bullock-cart test instead of inventing a reason for it.
-    source_id = str(idea.get("source_video_id") or "").strip()
-    if source_id:
-        for entry in load_story_bank():
-            if str(entry.get("id") or "") != source_id:
-                continue
-            curated = retrieve_fact_packet(entry)
-            curated_facts = [
-                fact for fact in (curated.get("facts") or [])
-                if isinstance(fact, dict) and fact.get("statement")
-            ]
-            known = {
-                str(fact.get("fact_id") or "")
-                for fact in (packet.get("facts") or [])
-                if isinstance(fact, dict)
-            }
-            for fact in curated_facts:
-                if str(fact.get("fact_id") or "") not in known:
-                    packet.setdefault("facts", []).append(fact)
-                    known.add(str(fact.get("fact_id") or ""))
-            packet["claims"] = list(packet.get("facts") or [])
-            extra = " ".join(
-                str(fact.get("statement") or "") for fact in curated_facts
+    entry = _v2_story_entry(idea)
+    if entry:
+        curated = retrieve_fact_packet(entry)
+        curated_facts = [
+            fact for fact in (curated.get("facts") or [])
+            if isinstance(fact, dict) and fact.get("statement")
+        ]
+        known = {
+            str(fact.get("fact_id") or "")
+            for fact in (packet.get("facts") or [])
+            if isinstance(fact, dict)
+        }
+        for fact in curated_facts:
+            if str(fact.get("fact_id") or "") not in known:
+                packet.setdefault("facts", []).append(fact)
+                known.add(str(fact.get("fact_id") or ""))
+        packet["claims"] = list(packet.get("facts") or [])
+        extra = " ".join(
+            str(fact.get("statement") or "") for fact in curated_facts
+        ).strip()
+        if extra and extra not in str(packet.get("source_excerpt") or ""):
+            packet["source_excerpt"] = (
+                str(packet.get("source_excerpt") or "") + "\n" + extra
             ).strip()
-            if extra and extra not in str(packet.get("source_excerpt") or ""):
-                packet["source_excerpt"] = (
-                    str(packet.get("source_excerpt") or "") + "\n" + extra
-                ).strip()
-            break
+        if curated.get("hook_terms"):
+            packet["hook_terms"] = list(curated["hook_terms"])
 
     sources = [
         fact.get("source_url")
@@ -319,6 +353,34 @@ class Producer:
             fact_packet = _v2_fact_packet(idea)
         except Exception as exc:
             return self._skip_v2(idea_id, f"V2 fact packet unavailable: {exc}")
+
+        # Angle-vs-evidence gate: never spend three writer/reviewer calls when the
+        # title's core hook nouns are absent from the approved facts. Curated bank
+        # terms are strict; generic titles only need at least one grounded noun.
+        entry = _v2_story_entry(idea)
+        gate_entry = {
+            **(entry or {}),
+            "title": str(idea.get("title") or (entry or {}).get("title") or ""),
+        }
+        terms = hook_terms(gate_entry, str(idea.get("title") or ""))
+        strict = bool((entry or {}).get("hook_terms"))
+        missing = _blocking_missing_hook_terms(terms, fact_packet, strict)
+        if missing:
+            log.warning(
+                "V2 evidence gate: missing hook facts %s for idea %s; enriching once",
+                missing, idea_id,
+            )
+            checkpoint("evidence_gate_enrich", idea_id=idea_id, hook_terms=terms, missing=missing)
+            enriched = enrich_fact_packet(gate_entry, fact_packet)
+            missing = _blocking_missing_hook_terms(terms, enriched, strict)
+            if missing:
+                checkpoint("evidence_gate_fail", idea_id=idea_id, hook_terms=terms, missing=missing)
+                return self._skip_v2(
+                    idea_id,
+                    "evidence_missing_hook_fact: " + ", ".join(str(term) for term in missing),
+                )
+            fact_packet = enriched
+        checkpoint("evidence_gate_pass", idea_id=idea_id, hook_terms=terms, missing=[])
 
         package: dict[str, Any] | None = None
         qa: dict[str, Any] | None = None
@@ -459,6 +521,7 @@ class Producer:
             boundaries=voice.get("boundaries") or [],
         )
         checkpoint("voiceover_done", idea_id=idea_id, words=len(words))
+        checkpoint("voiceover", idea_id=idea_id, words=len(words))
         if not words:
             return self._skip_v2(idea_id, "V2 word alignment produced no captions")
 
@@ -472,6 +535,7 @@ class Producer:
             Path(voice["path"]), words, cues, workdir / "audio", self.cfg
         )
         checkpoint("audio_mix_done", idea_id=idea_id)
+        checkpoint("audio_mix", idea_id=idea_id)
 
         progress("rendering", idea_id=idea_id)
         story_kind = str(
@@ -531,6 +595,7 @@ class Producer:
         if not video_url:
             raise RuntimeError("V2 Supabase Storage upload returned no URL")
         checkpoint("upload_done", idea_id=idea_id)
+        checkpoint("upload", idea_id=idea_id)
 
         self.cfg.output_dir.mkdir(parents=True, exist_ok=True)
         slug = _safe_slug(str(package.get("title") or idea.get("title")))

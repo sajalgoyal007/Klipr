@@ -123,6 +123,16 @@ class StudioService:
         from producer import Producer
 
         db = Database()
+        if idea_id is None:
+            # Supabase is the review-mode switch. An explicit idea_id is a
+            # manual render request and intentionally bypasses this hold.
+            settings = db.get_settings()
+            if settings.get("v2_auto_publish", False) is not True:
+                log.info("Autopilot held: v2_auto_publish=%s", settings.get("v2_auto_publish", False))
+                return {
+                    "status": "review_hold", "draft_status": None, "mp4_path": None,
+                    "reason": "v2_auto_publish=false (review mode)",
+                }
         if db.count_drafts_today() >= db.daily_limit():
             return {"status": "quota_reached"}
         if idea_id is None:
@@ -250,6 +260,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 "status": "ok",
                 "service": "klipr",
                 "pipeline": "cinematic_story_v2",
+                "revision": os.getenv("RENDER_GIT_COMMIT", ""),
+                "evidence_gate_version": 1,
                 "v2_auto_publish": False,
                 "busy": self.server.job_lock.locked(),
                 "job": self.server.jobs.snapshot(),

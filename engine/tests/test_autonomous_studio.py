@@ -45,6 +45,7 @@ class AutonomousStudioTests(unittest.TestCase):
 
     def test_quota_stops_before_producer_imported_work(self):
         db = Mock(); db.count_drafts_today.return_value=8; db.daily_limit.return_value=8
+        db.get_settings.return_value={"v2_auto_publish":True}
         with patch("db.Database", return_value=db), patch("producer.Producer") as producer:
             self.assertEqual(StudioService().produce()["status"], "quota_reached")
         producer.assert_not_called()

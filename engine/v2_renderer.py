@@ -324,6 +324,7 @@ def render_v2_video(
             shutil.copyfile(source, local)
             gc.collect()
             checkpoints.append(checkpoint(f"plate_{scene + 1}_loaded", scene=scene + 1))
+            checkpoints.append(checkpoint(f"plate_{scene + 1}", scene=scene + 1))
             try:
                 for beat in range(BEATS_PER_SCENE):
                     index = scene * BEATS_PER_SCENE + beat
@@ -351,8 +352,10 @@ def render_v2_video(
                 pass
         gc.collect()
         checkpoints.append(checkpoint("concat_done"))
+        checkpoints.append(checkpoint("concat", clips=len(clips)))
 
         checkpoints.append(checkpoint("caption_burn_final_mux_start"))
+        checkpoints.append(checkpoint("caption_burn"))
         _finalize(raw, captions, audio_path, destination, workspace, config)
         try:
             raw.unlink(missing_ok=True)
@@ -360,6 +363,7 @@ def render_v2_video(
             pass
         gc.collect()
         checkpoints.append(checkpoint("caption_burn_final_mux_done", size_bytes=destination.stat().st_size if destination.exists() else 0))
+        checkpoints.append(checkpoint("final_mux", size_bytes=destination.stat().st_size if destination.exists() else 0))
 
         if not destination.exists() or destination.stat().st_size < 50_000:
             raise RuntimeError("V2 render finished but produced an unusable MP4")

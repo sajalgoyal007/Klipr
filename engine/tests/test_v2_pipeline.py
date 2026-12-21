@@ -147,11 +147,21 @@ class V2Tests(unittest.TestCase):
             workspace.mkdir()
             with patch.object(v2_renderer.tempfile, "mkdtemp", return_value=str(workspace)), \
                  patch.object(v2_renderer, "probe_duration", return_value=30), \
+                 patch.object(v2_renderer, "checkpoint", return_value={}), \
                  patch.object(v2_renderer, "_render_beat", side_effect=RuntimeError("encoder failure")):
                 with self.assertRaises(RuntimeError):
                     v2_renderer.render_v2_video([{}] * 6, [image] * 6, [], root / "audio.wav", root / "out.mp4")
             self.assertFalse(workspace.exists())
             self.assertTrue(image.exists())
+
+    def test_autopilot_holds_while_v2_auto_publish_is_false(self):
+        db = Mock()
+        db.get_settings.return_value = {"v2_auto_publish": False}
+        with patch("db.Database", return_value=db), patch("producer.Producer") as producer:
+            result = StudioService().produce()
+        self.assertEqual(result["status"], "review_hold")
+        producer.assert_not_called()
+        db.get_top_queued_ideas.assert_not_called()
 
     def test_v2_autopilot_never_publishes_legacy_status(self):
         db = Mock()
@@ -181,6 +191,57 @@ class V2Tests(unittest.TestCase):
         result = publish_draft(db, {"status": "waiting_ok", "tags": ["v2:pipeline=cinematic_story"]})
         self.assertFalse(result["published"])
         db.get_settings.assert_not_called()
+
+
+    def test_apple_packet_includes_hook_facts_without_network(self):
+        entry = next(
+            item for item in cloud_scout.load_story_bank()
+            if item["id"] == "isro-apple-bullock-cart"
+        )
+        with patch.object(
+            cloud_scout, "_get", return_value="APPLE was built in industrial sheds. Intro only."
+        ):
+            packet = cloud_scout.retrieve_fact_packet(entry)
+        statements = " ".join(str(f.get("statement")) for f in packet["facts"])
+        for phrase in ("bullock cart", "non-magnetic", "₹150"):
+            self.assertIn(phrase, statements)
+        self.assertEqual(cloud_scout.missing_hook_terms(entry["hook_terms"], packet), [])
+
+    def test_story_entry_fuzzy_match(self):
+        from producer import _v2_story_entry
+
+        entry = _v2_story_entry({
+            "source_video_id": "isro-apple-bullock-cart_fresh_189284",
+            "title": "ISRO's APPLE Satellite and the Bullock-Cart Test",
+        })
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry["id"], "isro-apple-bullock-cart")
+
+    def test_evidence_gate_skips_before_writer(self):
+        from producer import Producer
+
+        db = Mock()
+        producer = Producer(db=db)
+        idea = {
+            "id": 690,
+            "title": "ISRO's APPLE Satellite and the Bullock-Cart Test",
+            "source_video_id": "isro-apple-bullock-cart_fresh_189284",
+            "metadata": {},
+            "transcript": "",
+            "status": "queued",
+        }
+        stale = {
+            "facts": [{"fact_id": "stale-01", "statement": "APPLE was an Indian satellite."}],
+            "source_excerpt": "intro only",
+        }
+        with patch("producer._v2_fact_packet", return_value=stale), \
+             patch("producer.enrich_fact_packet", side_effect=lambda entry, packet: packet), \
+             patch("producer.generate_v2_package", side_effect=AssertionError("writer called")), \
+             patch("producer.checkpoint"):
+            result = producer._run_v2(idea, 690, "science", {}, Path("."))
+        self.assertIsNone(result)
+        reason = db.skip_idea.call_args.args[1]
+        self.assertIn("evidence_missing_hook_fact", reason)
 
 
 if __name__ == "__main__":

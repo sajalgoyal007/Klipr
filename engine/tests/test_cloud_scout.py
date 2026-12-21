@@ -173,5 +173,51 @@ class CloudScoutTests(unittest.TestCase):
         self.assertEqual(rows[0]["title"], "एक रहस्यमयी कहानी")
 
 
+    def test_targeted_excerpt_and_hook_gate(self):
+        import cloud_scout
+
+        entry = {
+            "title": "ISRO's APPLE Satellite and the Bullock-Cart Test",
+            "hook_terms": ["APPLE", "bullock cart", "non magnetic", "150"],
+        }
+        text = (
+            "APPLE was India's first experimental communication satellite. "
+            "It was designed and built in industrial sheds. "
+            "Engineers used a bullock cart to provide a non-magnetic environment "
+            "for the antenna test. Hiring the cart cost about ₹150 for the test."
+        )
+        packet = {"facts": [{"fact_id": "stale-01", "statement": text}]}
+        self.assertEqual(cloud_scout.missing_hook_terms(entry["hook_terms"], packet), [])
+        stale = {"facts": [{"fact_id": "stale-01", "statement": text.split(". ")[0]}]}
+        self.assertEqual(
+            cloud_scout.missing_hook_terms(entry["hook_terms"], stale),
+            ["bullock cart", "non magnetic", "150"],
+        )
+        excerpt = cloud_scout._targeted_excerpt(text, entry["hook_terms"])
+        self.assertIn("bullock cart", excerpt)
+        self.assertIn("150", excerpt)
+        self.assertNotIn("industrial sheds", excerpt)
+
+    def test_supporting_facts_drop_browser_chrome(self):
+        import cloud_scout
+
+        fragment = (
+            "You are using an outdated browser. Invest in Apple, Nvidia and more. "
+            "Engineers put APPLE on a bullock cart for a non-magnetic test. "
+            "The bullock cart hire cost ₹150 for the antenna experiment."
+        )
+        facts = cloud_scout._clean_supporting_facts(
+            fragment,
+            "https://example.com/report",
+            ["APPLE", "bullock cart", "non magnetic", "150"],
+            "support-test",
+        )
+        statements = " ".join(str(f["statement"]) for f in facts)
+        self.assertNotIn("outdated browser", statements)
+        self.assertNotIn("Nvidia", statements)
+        self.assertIn("bullock cart", statements)
+        self.assertIn("150", statements)
+
+
 if __name__ == "__main__":
     unittest.main()

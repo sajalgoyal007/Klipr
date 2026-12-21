@@ -25,6 +25,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "mode": "autopilot",
     "daily_limit": 8,
     "auto_publish": True,
+    "v2_auto_publish": False,
     "posting_slots": ["00:00", "03:00", "06:00", "09:00", "12:00", "15:00", "18:00", "21:00"],
     "youtube_connected": False,
     "youtube_tokens": {},
@@ -109,10 +110,13 @@ def _normalize_row(row: dict[str, Any], *, from_idea: bool = False) -> dict[str,
     """Expose embedded V2 metadata through the same shape as migration_v10 rows."""
     result = dict(row)
     embedded = _extract_metadata(result.get("transcript") if from_idea else "")
+    script_metadata = {} if from_idea else _extract_metadata(result.get("script"))
     tags = _tags_metadata(result.get("tags"))
-    metadata = {**embedded, **tags, **(result.get("metadata") or {})}
+    metadata = {**embedded, **script_metadata, **tags, **(result.get("metadata") or {})}
     if metadata:
         result["metadata"] = metadata
+    if script_metadata:
+        result["script"] = _strip_metadata(result.get("script"))
     if from_idea and metadata.get("v2_pipeline"):
         result["video_mode"] = str(metadata["v2_pipeline"])
     if not from_idea:
@@ -142,7 +146,7 @@ class Database:
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
         allowed = {
             "mode", "daily_limit", "posting_slots", "youtube_connected",
-            "youtube_tokens", "video_mode", "auto_publish",
+            "youtube_tokens", "video_mode", "auto_publish", "v2_auto_publish",
         }
         clean = {k: v for k, v in patch.items() if k in allowed}
         if clean:
@@ -151,8 +155,13 @@ class Database:
             except Exception as exc:
                 # Older databases may not have migration_v4 yet; keep the rest of
                 # the settings write working instead of failing the whole update.
-                if "video_mode" in str(exc).lower() and "video_mode" in clean:
-                    clean.pop("video_mode", None)
+                message = str(exc).lower()
+                retried = False
+                for optional in ("v2_auto_publish", "video_mode"):
+                    if optional in message and optional in clean:
+                        clean.pop(optional, None)
+                        retried = True
+                if retried:
                     if clean:
                         self.client.table("settings").update(clean).eq("id", 1).execute()
                 else:
@@ -355,9 +364,16 @@ class Database:
                 changed = False
                 if "metadata" in message and "metadata" in work:
                     metadata = work.pop("metadata") or {}
+                    # Keep provenance without writing the full JSON blob as a
+                    # public tag. Old rows with v2:metadata= are still readable.
+                    compact = [
+                        tag for tag in _metadata_tags(metadata)
+                        if not str(tag).startswith("v2:metadata=")
+                    ]
                     work["tags"] = list(dict.fromkeys(
-                        list(work.get("tags") or []) + _metadata_tags(metadata)
+                        list(work.get("tags") or []) + compact
                     ))
+                    work["script"] = _embed_metadata(work.get("script") or "", metadata)
                     changed = True
                 if (
                     "video_mode" in message
