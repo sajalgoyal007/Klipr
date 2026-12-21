@@ -66,6 +66,9 @@ interface RadarProps {
   onRemoveVoiceover: (id: number) => Promise<void>;
   onScoutNow: (niche?: string) => Promise<void>;
   onOpenDrafts: () => void;
+  onProduceIdea: (id: number) => Promise<void>;
+  onRequeueIdea: (id: number) => Promise<void>;
+  onSkipIdea: (id: number) => Promise<void>;
 }
 
 const STORY_SUBREDDITS = [
@@ -136,6 +139,9 @@ export function ViralRadar({
   onRemoveVoiceover,
   onScoutNow,
   onOpenDrafts,
+  onProduceIdea,
+  onRequeueIdea,
+  onSkipIdea,
 }: RadarProps) {
   const [channelId, setChannelId] = useState("");
   const [name, setName] = useState("");
@@ -641,7 +647,7 @@ export function ViralRadar({
                           ) : (
                             <Clapperboard className="h-3 w-3" />
                           )}
-                          {VIDEO_MODE_LABEL[ideaMode]}
+                          cinematic_story_v2
                         </span>
                         <span className={cn("chip", statusStyle[idea.status])}>
                           {idea.status === "processing" ? (
@@ -707,22 +713,32 @@ export function ViralRadar({
 
                     <div className="shrink-0 self-start pt-0.5">
                       {idea.status === "queued" ? (
-                        <Button variant="ghost" disabled className="min-w-[120px]">
-                          <Clock3 className="h-3.5 w-3.5" />
-                          Queued
-                        </Button>
+                        <div className="flex min-w-[132px] flex-col items-stretch gap-2">
+                          <span className="flex items-center justify-center gap-1.5 rounded-lg border border-sky-300/15 bg-sky-400/[0.05] px-2 py-1.5 text-[10px] font-semibold text-sky-100/75">
+                            <Clock3 className="h-3.5 w-3.5" /> Queued · priority {idea.story_score ?? "—"}
+                          </span>
+                          <Button variant="primary" loading={generateBusy} onClick={() => void onProduceIdea(idea.id)} className="min-w-[132px]">
+                            <Zap className="h-3.5 w-3.5" /> Produce
+                          </Button>
+                          <Button variant="ghost" onClick={() => void onSkipIdea(idea.id)} className="min-w-[132px]">
+                            <XCircle className="h-3.5 w-3.5" /> Skip
+                          </Button>
+                        </div>
                       ) : idea.status === "processing" ? (
-                        <Button variant="ghost" disabled className="min-w-[120px]">
+                        <Button variant="ghost" disabled className="min-w-[132px]">
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
                           Rendering
                         </Button>
                       ) : idea.status === "completed" ? (
-                        <Button variant="ghost" onClick={onOpenDrafts} className="min-w-[120px]">
+                        <Button variant="ghost" onClick={onOpenDrafts} className="min-w-[132px]">
                           <Film className="h-3.5 w-3.5" />
                           Open draft
                         </Button>
                       ) : (
                         <div className="flex flex-col items-stretch gap-2">
+                          <Button variant="ghost" onClick={() => void onRequeueIdea(idea.id)} className="min-w-[132px]">
+                            <Clock3 className="h-3.5 w-3.5" /> Re-queue
+                          </Button>
                           <Button
                             variant="primary"
                             loading={generateBusy}

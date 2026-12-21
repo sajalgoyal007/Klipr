@@ -74,7 +74,7 @@ export function StudioControlDeck({ snapshot, busy, settingsBusy, onProduce, onC
           <Tilt3DCard className="deck-card deck-stats">
             <span className="deck-eyebrow"><Film size={13} /> Screening Room</span>
             <strong><KineticCounter value={snapshot.drafts.filter(d => d.status !== "rejected").length} /><em>drafts</em></strong>
-            {latest?.video_url ? <video src={latest.video_url} controls playsInline preload="metadata" aria-label={`Preview ${latest.title}`} /> : <div className="deck-empty"><Film size={26} /><span>First render pending</span></div>}
+            {latest?.video_url ? <video src={latest.video_url} controls playsInline preload="metadata" className="h-full w-full object-cover" aria-label={`Preview ${latest.title}`} /> : <div className="deck-empty"><Film size={26} /><span>First render pending</span></div>}
             <small>{latest?.title ?? "No review draft yet"}</small>
           </Tilt3DCard>
           <Tilt3DCard className="deck-card deck-publish">

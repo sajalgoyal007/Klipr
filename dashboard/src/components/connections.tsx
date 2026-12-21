@@ -250,7 +250,7 @@ export function Connections({
                     </span>
                     <span className="flex items-center gap-1.5">
                       <Check className="h-3 w-3 text-emerald-300/70" />
-                      9:16 uploads auto-detected as Shorts
+                      Vertical uploads auto-detected as Shorts
                     </span>
                   </div>
 
@@ -386,7 +386,7 @@ export function Connections({
                 <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3.5">
                   <p className="label mb-1">Generation limit</p>
                   <p className="text-lg font-bold text-white/85">{settings.daily_limit} / day</p>
-                  <p className="mt-0.5 text-[9px] text-white/25">Ask-first or autopilot</p>
+                  <p className="mt-0.5 text-[9px] text-white/25">V2 review mode or live auto-publish</p>
                 </div>
               </div>
 
@@ -461,7 +461,7 @@ export function Connections({
             <div className="border-t border-white/[0.06] bg-black/15 px-4 py-3">
               <p className="text-[9px] leading-relaxed text-white/20">
                 Engine flags mirror <span className="font-mono text-white/35">ENGINE_*</span> values
-                in the dashboard env. The Python worker reads its own{" "}
+                in the dashboard env. The Render engine reads its own{" "}
                 <span className="font-mono text-white/35">engine/.env</span>.
               </p>
             </div>

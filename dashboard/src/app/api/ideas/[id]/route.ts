@@ -24,7 +24,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     return handleRouteError(err, 400);
   }
 
-  if (body.action !== "generate") return jsonError("Unknown action. Use { action: 'generate' }.");
+  if (body.action !== "generate" && body.action !== "requeue" && body.action !== "skip") {
+    return jsonError("Unknown action. Use 'generate', 'requeue' or 'skip'.");
+  }
 
   let videoMode: string | undefined;
   if (body.video_mode !== undefined) {
@@ -51,14 +53,18 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     if (idea.status === "processing") return jsonError("This idea is already being produced", 409);
     if (idea.status === "completed") return jsonError("This idea already has a draft", 409);
 
-    const patch: Record<string, unknown> = {
-      status: "queued",
-      video_mode:
-        videoMode ??
-        (idea.video_mode === "animated_2d" || idea.video_mode === "motion_graphics"
-          ? idea.video_mode
-          : "cinematic"),
-    };
+    const patch: Record<string, unknown> =
+      body.action === "skip"
+        ? { status: "skipped", skip_reason: "Skipped from the Queue & Diagnostics deck" }
+        : {
+            status: "queued",
+            skip_reason: null,
+            video_mode:
+              videoMode ??
+              (idea.video_mode === "animated_2d" || idea.video_mode === "motion_graphics"
+                ? idea.video_mode
+                : "cinematic"),
+          };
 
     let { data, error: updateError } = await sb
       .from("viral_ideas")

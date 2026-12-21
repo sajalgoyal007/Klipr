@@ -53,6 +53,62 @@ const SOURCE_TONE: Record<SourceType, string> = {
   reddit: "border-orange-400/20 bg-orange-500/[0.08] text-orange-300",
 };
 
+type RssCheckpoint = Record<string, unknown>;
+
+interface RssStageRow {
+  id: string;
+  stage: string;
+  rssMb: number | null;
+  at: string;
+  draftId: number | null;
+  reason: string | null;
+  passed: boolean;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function parseRssMb(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const parsed = Number.parseFloat(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function rssCheckpoints(value: unknown): RssCheckpoint[] {
+  if (Array.isArray(value)) {
+    return value
+      .map(asRecord)
+      .filter((row): row is RssCheckpoint => row !== null);
+  }
+  const record = asRecord(value);
+  if (!record) return [];
+  const history = record.stages ?? record.history;
+  if (Array.isArray(history)) {
+    return history
+      .map(asRecord)
+      .filter((row): row is RssCheckpoint => row !== null);
+  }
+  return [record];
+}
+
+function stageName(checkpoint: RssCheckpoint): string {
+  const value = checkpoint.stage ?? checkpoint.name ?? checkpoint.label;
+  return typeof value === "string" && value.trim()
+    ? value.trim().replaceAll("_", " ")
+    : "v2 rss checkpoint";
+}
+
+function checkpointTime(checkpoint: RssCheckpoint, fallback: string): string {
+  const value = checkpoint.at ?? checkpoint.created_at;
+  return typeof value === "string" && !Number.isNaN(Date.parse(value)) ? value : fallback;
+}
+
 function ringPosition(index: number, total: number, radius: number): NodePosition {
   const angle = (index / Math.max(1, total)) * Math.PI * 2 - Math.PI / 2;
   return {
@@ -313,6 +369,32 @@ export function BrainController({
     };
   }, [ideas, controllerLogs]);
 
+  const rssStages = useMemo<RssStageRow[]>(() => {
+    const rows: RssStageRow[] = [];
+    const chronological = [...controllerLogs].sort((a, b) =>
+      a.created_at.localeCompare(b.created_at),
+    );
+    for (const log of chronological) {
+      rssCheckpoints(log.checks.v2_rss_checkpoint).forEach((checkpoint, index) => {
+        rows.push({
+          id: `${log.id}-${index}`,
+          stage: stageName(checkpoint),
+          rssMb: parseRssMb(checkpoint.rss_mb ?? checkpoint.rss ?? checkpoint.memory_mb),
+          at: checkpointTime(checkpoint, log.created_at),
+          draftId: log.draft_id,
+          reason: log.reason,
+          passed: log.passed,
+        });
+      });
+    }
+    return rows.reverse().slice(0, 12);
+  }, [controllerLogs]);
+
+  const rssFailures = useMemo(
+    () => controllerLogs.filter((log) => !log.passed && log.reason).slice(0, 5),
+    [controllerLogs],
+  );
+
   return (
     <div className="animate-rise">
       <PageHeading
@@ -441,6 +523,74 @@ export function BrainController({
           </div>
         ))}
       </div>
+
+      <section className="panel mb-6 overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
+          <div>
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-white/85">
+              <Activity className="h-4 w-4 text-cyan-300" />
+              V2_RSS memory trace
+            </h2>
+            <p className="mt-0.5 text-[10px] text-white/30">
+              Stage-by-stage VmRSS readings from controller logs. Unreported values stay blank — never invented.
+            </p>
+          </div>
+          <span className="flex items-center gap-1.5 rounded-full border border-cyan-300/15 bg-cyan-400/[0.05] px-2.5 py-1 text-[9px] font-semibold text-cyan-100/75">
+            <span className="h-1 w-1 animate-pulseSoft rounded-full bg-cyan-300" />
+            {rssStages.length} checkpoints
+          </span>
+        </div>
+
+        {rssStages.length === 0 ? (
+          <div className="px-4 py-5 text-[11px] text-white/35">
+            No V2_RSS checkpoint has been recorded yet. New render stages will appear here automatically.
+          </div>
+        ) : (
+          <div className="grid gap-px bg-white/[0.05] sm:grid-cols-2 xl:grid-cols-3">
+            {rssStages.map((stage) => (
+              <div key={stage.id} className="bg-[#0d1118]/85 px-4 py-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="truncate text-[11px] font-semibold text-white/75">{stage.stage}</p>
+                  <span className="font-mono text-[11px] tabular-nums text-cyan-200">
+                    {stage.rssMb === null ? "n/a" : `${stage.rssMb.toFixed(1)} MB`}
+                  </span>
+                </div>
+                <p className="mt-1 text-[9px] text-white/25">
+                  {stage.draftId ? `Draft #${stage.draftId}` : "Untracked render"} ·{" "}
+                  <span suppressHydrationWarning>{timeAgo(stage.at)}</span>
+                </p>
+                {stage.reason ? (
+                  <p className={cn(
+                    "mt-1.5 line-clamp-2 text-[9px] leading-relaxed",
+                    stage.passed ? "text-white/30" : "text-red-300/65",
+                  )}>
+                    {truncate(stage.reason, 160)}
+                  </p>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {rssFailures.length ? (
+          <div className="border-t border-white/[0.06] bg-red-500/[0.03] px-4 py-3">
+            <p className="label mb-2 text-red-200/60">Latest V2 block reasons</p>
+            <ul className="space-y-1.5">
+              {rssFailures.map((log) => (
+                <li key={log.id} className="flex gap-2 text-[10px] leading-relaxed text-red-100/60">
+                  <XCircle className="mt-0.5 h-3 w-3 shrink-0 text-red-300/70" />
+                  <span>
+                    <span className="text-white/35">
+                      {log.draft_id ? `Draft #${log.draft_id}: ` : "Untracked: "}
+                    </span>
+                    {truncate(log.reason ?? "", 220)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+      </section>
 
       <div className="grid gap-6 xl:grid-cols-[1.15fr_1fr]">
         <section className="panel overflow-hidden">

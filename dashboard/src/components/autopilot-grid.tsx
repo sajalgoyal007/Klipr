@@ -15,14 +15,14 @@ import { cn } from "@/lib/utils";
 import { dayKeyUTC, normalizeSlots, slotTimeUTC } from "@/lib/schedule";
 import type { Draft, PublicSettings } from "@/lib/types";
 
-interface AutopilotGridProps {
+interface ScheduleGridProps {
   settings: PublicSettings;
   drafts: Draft[];
   nowISO: string;
   onOpenDrafts: () => void;
 }
 
-type CellKind = "posted" | "autopilot" | "scheduled" | "waiting";
+type CellKind = "posted" | "scheduledAuto" | "scheduled" | "waiting";
 
 interface CellEntry {
   draft: Draft;
@@ -33,21 +33,21 @@ const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 const KIND_STYLE: Record<CellKind, string> = {
   posted: "border-emerald-300/20 bg-emerald-400/[0.09] text-emerald-300",
-  autopilot: "border-acid/25 bg-acid/[0.09] text-acid",
+  scheduledAuto: "border-acid/25 bg-acid/[0.09] text-acid",
   scheduled: "border-sky/25 bg-sky/[0.09] text-sky",
   waiting: "border-amber-300/20 bg-amber-300/[0.07] text-amber-200",
 };
 
 const KIND_LABEL: Record<CellKind, string> = {
   posted: "Posted",
-  autopilot: "Autopilot",
+  scheduledAuto: "Auto-Scheduled",
   scheduled: "Scheduled",
   waiting: "Waiting OK",
 };
 
 const KIND_ICON: Record<CellKind, ReactNode> = {
   posted: <CheckCircle2 className="h-2.5 w-2.5" />,
-  autopilot: <Rocket className="h-2.5 w-2.5" />,
+  scheduledAuto: <Rocket className="h-2.5 w-2.5" />,
   scheduled: <Clock3 className="h-2.5 w-2.5" />,
   waiting: <Clock3 className="h-2.5 w-2.5" />,
 };
@@ -77,7 +77,7 @@ function formatRange(start: Date): string {
   return `${formatter.format(start)} – ${formatter.format(end)}`;
 }
 
-export function AutopilotGrid({ settings, drafts, nowISO, onOpenDrafts }: AutopilotGridProps) {
+export function AutopilotGrid({ settings, drafts, nowISO, onOpenDrafts }: ScheduleGridProps) {
   const [weekOffset, setWeekOffset] = useState(0);
   const slots = useMemo(() => {
     const normalized = normalizeSlots(settings.posting_slots);
@@ -108,8 +108,8 @@ export function AutopilotGrid({ settings, drafts, nowISO, onOpenDrafts }: Autopi
       const kind: CellKind =
         draft.status === "posted"
           ? "posted"
-          : settings.mode === "autopilot" && draft.status === "scheduled"
-            ? "autopilot"
+          : draft.status === "scheduled"
+            ? "scheduledAuto"
             : "scheduled";
       const list = map.get(key) ?? [];
       list.push({ draft, kind });
@@ -165,7 +165,7 @@ export function AutopilotGrid({ settings, drafts, nowISO, onOpenDrafts }: Autopi
   return (
     <div className="animate-rise">
       <PageHeading
-        eyebrow="Weekly Autopilot Grid"
+        eyebrow="Weekly Publish Schedule"
         title={
           <>
             Your week, <span className="text-acid">on rails.</span>
@@ -219,7 +219,7 @@ export function AutopilotGrid({ settings, drafts, nowISO, onOpenDrafts }: Autopi
               {(
                 [
                   ["posted", "Posted"],
-                  ["autopilot", "Autopilot"],
+                  ["scheduledAuto", "Auto-Scheduled"],
                   ["waiting", "Waiting OK"],
                 ] as Array<[CellKind, string]>
               ).map(([kind, label]) => (
@@ -228,7 +228,7 @@ export function AutopilotGrid({ settings, drafts, nowISO, onOpenDrafts }: Autopi
                     className={cn(
                       "h-1.5 w-1.5 rounded-full",
                       kind === "posted" && "bg-emerald-300",
-                      kind === "autopilot" && "bg-acid",
+                      kind === "scheduledAuto" && "bg-acid",
                       kind === "waiting" && "bg-amber-300",
                     )}
                   />

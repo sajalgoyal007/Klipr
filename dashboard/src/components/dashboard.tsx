@@ -8,8 +8,6 @@ import {
   Clapperboard,
   PlugZap,
   Radar,
-  RefreshCw,
-  Rocket,
 } from "lucide-react";
 import { ControlBar, Logo } from "@/components/control-bar";
 import { DraftsStudio } from "@/components/drafts-studio";
@@ -66,7 +64,6 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
     null,
   );
   const [refreshing, setRefreshing] = useState(false);
-  const [syncNote, setSyncNote] = useState<string | null>(null);
   const [storyMode, setStoryMode] = useState(false);
 
   const notify = useCallback((kind: ToastKind, message: string) => {
@@ -161,27 +158,24 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
     [notify, refresh],
   );
 
-  const changeSettings = useCallback(
-    async (
-      patch: Partial<{ mode: Mode; daily_limit: number; video_mode: VideoMode; auto_publish: boolean; v2_auto_publish: boolean }>,
-      message: string,
-    ) => {
-      const previous = snapshot.settings;
+  const changeV2AutoPublish = useCallback(
+    async (value: boolean) => {
+      const patch = { v2_auto_publish: value };
       setSnapshot((current) => ({
         ...current,
         settings: { ...current.settings, ...patch },
       }));
       setBusyKeys((current) => new Set(current).add("settings"));
       try {
-        await apiFetch("/api/settings", {
-          method: "PATCH",
-          body: JSON.stringify(patch),
-        });
-        notify("success", message);
+        await apiFetch("/api/settings", { method: "PATCH", body: JSON.stringify(patch) });
+        notify("success", value ? "Live V2 auto-publish enabled." : "Review mode — V2 auto-publish paused.");
         await refresh();
       } catch (error) {
-        setSnapshot((current) => ({ ...current, settings: previous }));
-        notify("error", error instanceof Error ? error.message : "Could not update settings.");
+        setSnapshot((current) => ({
+          ...current,
+          settings: { ...current.settings, v2_auto_publish: !value },
+        }));
+        notify("error", error instanceof Error ? error.message : "Could not update auto-publish.");
       } finally {
         setBusyKeys((current) => {
           const next = new Set(current);
@@ -190,7 +184,7 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
         });
       }
     },
-    [notify, refresh, snapshot.settings],
+    [notify, refresh],
   );
 
   const saveDraft = useCallback(
@@ -311,10 +305,10 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
           });
         },
         animated
-          ? "Cartoon Katha queued. The Python worker will animate it on its next cycle."
+          ? "V2 cinematic story queued on the render engine."
           : videoMode === "motion_graphics"
-            ? "Motion graphics explainer queued. The Python worker will render it on its next cycle."
-            : "Reel queued. The Python worker will render it on its next cycle.",
+            ? "V2 cinematic story queued on the render engine."
+            : "V2 cinematic story queued on the render engine.",
       );
     },
     [withBusy],
@@ -327,6 +321,31 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
         () => apiFetch(`/api/ideas/${id}/voiceover`, { method: "DELETE" }),
         "Saved voiceover removed.",
       );
+    },
+    [withBusy],
+  );
+
+  const produceIdea = useCallback(
+    async (id: number) => {
+      await withBusy<ProduceResponse>(
+        `idea-${id}-produce`,
+        () => apiFetch<ProduceResponse>("/api/produce", { method: "POST", body: JSON.stringify({ idea_id: id }) }),
+        (payload) => payload.status === "accepted" ? `Produce started for idea ${id}.` : `Produce: ${payload.status ?? "queued"}.`,
+      );
+    },
+    [withBusy],
+  );
+
+  const requeueIdea = useCallback(
+    async (id: number) => {
+      await withBusy(`idea-${id}-requeue`, () => apiFetch(`/api/ideas/${id}`, { method: "PATCH", body: JSON.stringify({ action: "requeue" }) }), `Idea ${id} re-queued.`);
+    },
+    [withBusy],
+  );
+
+  const skipIdea = useCallback(
+    async (id: number) => {
+      await withBusy(`idea-${id}-skip`, () => apiFetch(`/api/ideas/${id}`, { method: "PATCH", body: JSON.stringify({ action: "skip" }) }), `Idea ${id} skipped.`);
     },
     [withBusy],
   );
@@ -416,15 +435,6 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
     return () => window.clearInterval(timer);
   }, []);
 
-  const manualRefresh = useCallback(async () => {
-    setRefreshing(true);
-    setSyncNote(null);
-    const data = await refresh();
-    setRefreshing(false);
-    setSyncNote(data ? `Synced ${new Date().toLocaleTimeString()}` : "Sync failed");
-    window.setTimeout(() => setSyncNote(null), 3500);
-  }, [refresh]);
-
   const waitingCount = snapshot.drafts.filter((draft) => draft.status === "waiting_ok").length;
   const radarCount = snapshot.ideas.filter(
     (idea) => idea.status === "queued" || idea.status === "processing",
@@ -465,7 +475,7 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
     },
     {
       id: "grid",
-      label: "Weekly Autopilot",
+      label: "Weekly Schedule",
       shortLabel: "Week",
       icon: <CalendarDays className="h-3.5 w-3.5" />,
       count: scheduledCount || undefined,
@@ -488,35 +498,26 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
     <div className="min-h-screen">
       <ControlBar
         settings={snapshot.settings}
-        channels={snapshot.channels}
-        busy={busyKeys.has("settings")}
-        onModeChange={(mode) =>
-          void changeSettings(
-            { mode },
-            mode === "autopilot"
-              ? "Autopilot on. New drafts will schedule themselves."
-              : "Ask-First on. Every draft waits for your approval.",
-          )
-        }
-        onDailyLimitChange={(limit) =>
-          void changeSettings({ daily_limit: limit }, `Daily limit set to ${limit} video${limit === 1 ? "" : "s"}.`)
-        }
-        onVideoModeChange={(videoMode) =>
-          void changeSettings(
-            { video_mode: videoMode },
-            videoMode === "animated_2d"
-              ? "Studio format: Cartoon Katha. New ideas will render as AI storybook katha stories."
-              : videoMode === "motion_graphics"
-                ? "Studio format: Motion Graphics. New ideas will render as animated card explainers."
-                : "Studio format: Dark Cinematic. New ideas will render with scene plates and Ken Burns motion.",
-          )
-        }
+        busy={refreshing}
+        produceBusy={busyKeys.has("produce-now") || busyKeys.has("schedule-cycle")}
+        syncBusy={busyKeys.has("metrics-sync")}
+        lastSyncedAt={snapshot.drafts.find((d) => d.stats_synced_at)?.stats_synced_at ?? null}
+        latestRssLabel={(() => {
+          const log = snapshot.controllerLogs.find((l) => {
+            const c = l.checks as Record<string, unknown> | null;
+            return Boolean(c && typeof c === "object" && "v2_rss_checkpoint" in c);
+          });
+          const cp = (log?.checks as Record<string, any> | undefined)?.v2_rss_checkpoint;
+          return cp ? `${String(cp.stage ?? "stage")} ${cp.rss_mb ?? "?"} MB` : null;
+        })()}
+        onProduce={() => void produceNow()}
+        onSyncViews={() => void withBusy("metrics-sync", () => apiFetch("/api/metrics/sync", { method: "POST", body: "{}" }), "Live YouTube stats synced.")}
       />
 
-      <StudioControlDeck snapshot={snapshot} busy={busyKeys.has("produce-now") || busyKeys.has("autopilot-cycle")}
+      <StudioControlDeck snapshot={snapshot} busy={busyKeys.has("produce-now") || busyKeys.has("schedule-cycle")}
         settingsBusy={busyKeys.has("settings")} onProduce={() => void produceNow()}
-        onCycle={() => void withBusy("autopilot-cycle", () => apiFetch("/api/autopilot", { method: "POST" }), "Autopilot cycle started. Follow the live pipeline.")}
-        onAutoPublish={value => void changeSettings({ v2_auto_publish: value }, value ? "Live V2 auto-publish enabled." : "Review mode — V2 auto-publish paused.")}
+        onCycle={() => void withBusy("schedule-cycle", () => apiFetch("/api/autopilot", { method: "POST" }), "Schedule cycle started. Follow the live pipeline.")}
+        onAutoPublish={(value) => void changeV2AutoPublish(value)}
         onSyncViews={() => void withBusy("metrics-sync", () => apiFetch("/api/metrics/sync", { method: "POST", body: "{}" }), "Live YouTube stats synced.")} />
 
       {setupIssue ? (
@@ -582,29 +583,7 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
             );
           })}
 
-          <div className="ml-auto hidden shrink-0 items-center gap-2 py-2 sm:flex">
-            {syncNote ? (
-              <span className="text-[9px] text-white/25">{syncNote}</span>
-            ) : null}
-            <button
-              type="button"
-              onClick={() => void produceNow()}
-              disabled={busyKeys.has("produce-now")}
-              className="flex items-center gap-1.5 rounded-lg border border-acid/20 bg-acid/[0.06] px-2.5 py-1.5 text-[10px] font-medium text-acid transition hover:bg-acid/[0.12] disabled:opacity-50"
-              title="Produce the top queued idea on the remote engine"
-            >
-              <Rocket className={cn("h-3 w-3", busyKeys.has("produce-now") && "animate-spin")} />
-              Produce Now
-            </button>
-            <button
-              type="button"
-              onClick={() => void manualRefresh()}
-              className="flex items-center gap-1.5 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-1.5 text-[10px] font-medium text-white/35 transition hover:bg-white/[0.05] hover:text-white/70"
-            >
-              <RefreshCw className={cn("h-3 w-3", refreshing && "animate-spin")} />
-              Sync
-            </button>
-          </div>
+
         </nav>
       </div>
 
@@ -618,7 +597,20 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
             nowISO={snapshot.serverTime}
             onSave={saveDraft}
             onAction={draftAction}
+            onRefreshViews={() => void withBusy("metrics-sync", () => apiFetch("/api/metrics/sync", { method: "POST", body: JSON.stringify({ force: true }) }), "Live YouTube stats refreshed.")}
             onOpenConnections={() => setTab("connections")}
+            telemetryById={Object.fromEntries(
+              snapshot.controllerLogs.map((log) => {
+                const checks = log.checks as Record<string, unknown>;
+                const str = (v: unknown) => (typeof v === "string" || typeof v === "number" ? String(v) : undefined);
+                return [log.draft_id ?? -1, {
+                  writer: str(checks.writer_model) ?? str(checks.writer),
+                  reviewer: str(checks.reviewer_model) ?? str(checks.reviewer),
+                  qa: str(log.quality_score),
+                  reason: log.reason,
+                }];
+              }).filter(([id]) => id !== -1),
+            )}
           />
         ) : null}
 
@@ -637,6 +629,9 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
             onRemoveVoiceover={removeIdeaVoiceover}
             onScoutNow={scoutNow}
             onOpenDrafts={() => setTab("drafts")}
+            onProduceIdea={(id) => produceIdea(id)}
+            onRequeueIdea={(id) => requeueIdea(id)}
+            onSkipIdea={(id) => skipIdea(id)}
           />
         ) : null}
 

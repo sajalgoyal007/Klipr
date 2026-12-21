@@ -141,9 +141,9 @@ export const DEFAULT_SETTINGS: PublicSettings = {
 };
 
 export const VIDEO_MODE_LABEL: Record<VideoMode, string> = {
-  cinematic: "Dark Cinematic",
-  animated_2d: "Cartoon Katha",
-  motion_graphics: "Motion Graphics",
+  cinematic: "Cinematic Story V2",
+  animated_2d: "Cinematic Story V2",
+  motion_graphics: "Cinematic Story V2",
 };
 
 export const DRAFT_STATUS_LABEL: Record<DraftStatus, string> = {

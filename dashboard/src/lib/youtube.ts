@@ -255,8 +255,8 @@ export async function publishDueDrafts(limit = 5): Promise<{
 }> {
   const { supabaseAdmin } = await import("./supabase");
   const sb = supabaseAdmin();
-  const { data: settings } = await sb.from("settings").select("mode,auto_publish").eq("id", 1).maybeSingle();
-  if (settings?.mode !== "autopilot" || settings?.auto_publish !== true) return { processed: 0, posted: 0, results: [] };
+  const { data: settings } = await sb.from("settings").select("v2_auto_publish").eq("id", 1).maybeSingle();
+  if (settings?.v2_auto_publish !== true) return { processed: 0, posted: 0, results: [] };
   const now = new Date().toISOString();
 
   const { data: drafts, error } = await sb

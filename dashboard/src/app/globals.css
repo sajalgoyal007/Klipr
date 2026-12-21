@@ -3,13 +3,17 @@
 @tailwind utilities;
 
 :root {
-  --studio-ink: #11191d; --studio-panel: #1b252b; --studio-paper: #f1efe5;
-  --studio-muted: #a8b5ba; --studio-signal: #ff8b54; --studio-blue: #94c9df;
-  --studio-green: #a9d7ba; --studio-ease: cubic-bezier(.22,1,.36,1);
+  --studio-ink: #090b10; --studio-panel: #111620; --studio-paper: #f4f7fb;
+  --studio-muted: #8d99ac; --studio-signal: #ffb454; --studio-blue: #5eead4;
+  --studio-green: #6ee7b7; --studio-ease: cubic-bezier(.22,1,.36,1);
+  --studio-canvas: #090b10; --studio-amber: #ffb454; --studio-cyan: #5eead4;
+  --studio-hairline: rgba(255,255,255,.075);
 }
-body { background: var(--studio-ink) !important; font-family: "Space Grotesk", "Noto Sans Devanagari", sans-serif; }
+body { background: var(--studio-canvas) !important; font-family: "Space Grotesk", "Noto Sans Devanagari", sans-serif; }
+.studio-grid-backdrop { position: fixed; inset: 0; z-index: -1; pointer-events: none; background-image: linear-gradient(rgba(255,255,255,.022) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.022) 1px, transparent 1px); background-size: 44px 44px; mask-image: linear-gradient(to bottom, #000, transparent 78%); }
+.studio-grid-backdrop::after { content: ""; position: absolute; inset: -20%; background: radial-gradient(ellipse at 78% 8%, rgba(94,234,212,.10), transparent 38%), radial-gradient(ellipse at 18% 0%, rgba(255,180,84,.08), transparent 32%); }
 button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--studio-signal); outline-offset: 4px; }
-.studio-header { background: var(--studio-ink); }
+.studio-header { background: rgba(9,11,16,.82); }
 .studio-header button, .studio-header select { min-height: 40px; }
 .studio-overview { max-width: 1500px; margin: 24px auto 32px; padding: 0 24px; }
 .studio-hero { position: relative; isolation: isolate; display: grid; grid-template-columns: 1.05fr 1fr; border-radius: 24px; background: var(--studio-paper); color: var(--studio-ink); overflow: hidden; }
@@ -84,7 +88,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .draft-spatial-card { padding: 12px; border-radius: 24px; background: var(--studio-panel) !important; }
 .draft-phone-frame { border-radius: 18px; border: 1px solid #ffffff15; max-height: 460px; }
 .draft-spatial-card video { object-fit: contain; }
-.panel { background-color: var(--studio-panel); }
+.panel { background-color: var(--studio-panel); border-color: var(--studio-hairline); }
 @keyframes ambient-drift { to { transform: translate3d(-3%,2%,0) scale(1.05); } }
 @media (max-width: 1100px) {
   .studio-copy { padding-left: 32px; }
@@ -372,7 +376,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 
 /* === 3D Studio Control Deck (studio-first, compact) === */
 .studio-overview { max-width: 1500px; margin: 16px auto 8px; padding: 0 24px; }
-.control-deck { position: relative; isolation: isolate; overflow: hidden; border: 1px solid rgba(255,255,255,.08); border-radius: 20px; background: linear-gradient(160deg, #0d1119, #090b10 55%); box-shadow: 0 30px 80px rgba(0,0,0,.45); }
+.control-deck { position: relative; isolation: isolate; overflow: hidden; border: 1px solid rgba(255,255,255,.08); border-radius: 20px; background: linear-gradient(160deg, rgba(18,24,34,.96), rgba(9,11,16,.96) 55%); box-shadow: 0 30px 80px rgba(0,0,0,.45); }
 .deck-topbar { position: relative; z-index: 2; display: flex; align-items: center; gap: 16px; padding: 12px 16px; border-bottom: 1px solid rgba(255,255,255,.06); background: rgba(9,11,16,.72); backdrop-filter: blur(10px); }
 .deck-brand { display: flex; align-items: center; gap: 8px; }
 .deck-mark { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 9px; background: #ffb454; color: #090b10; box-shadow: 0 0 22px rgba(255,180,84,.35); }

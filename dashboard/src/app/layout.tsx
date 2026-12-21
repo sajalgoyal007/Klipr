@@ -5,13 +5,13 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "Klipr — Autonomous Shorts Studio",
   description:
-    "Klipr scouts viral Shorts, writes high-retention scripts, renders captioned 9:16 videos, and publishes them on autopilot. Built entirely on free tools.",
+    "Klipr scouts viral Shorts, writes high-retention scripts, renders captioned Shorts, and keeps review-only V2 drafts ready for approval. Built entirely on free tools.",
   icons: {
     icon: "/favicon.svg",
   },
   openGraph: {
     title: "Klipr — Autonomous Shorts Studio",
-    description: "Scout. Remix. Render. Publish. A zero-cost YouTube Shorts engine.",
+    description: "Scout. Remix. Render. Publish. A cinematic_story_v2 Shorts studio.",
     type: "website",
   },
 };
@@ -28,6 +28,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         />
       </head>
       <body className="min-h-screen overflow-x-hidden">
+        <div className="studio-grid-backdrop" aria-hidden="true" />
         {children}
       </body>
     </html>
