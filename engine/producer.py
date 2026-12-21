@@ -61,7 +61,7 @@ from utils import setup_logging, truncate, utc_now
 from web_renderer import render_web_story
 from studio_jobs import progress
 from v2_audio import align_words_v2, build_audio_mix, synthesize_v2_voice
-from v2_renderer import render_v2_video
+from v2_renderer import checkpoint, render_v2_video
 from v2_visuals import generate_scene_images
 
 log = logging.getLogger("klipr.producer")
@@ -450,6 +450,7 @@ class Producer:
             return self._skip_v2(idea_id, "V2 writer returned an invalid 6-scene package")
 
         progress("voiceover", idea_id=idea_id)
+        checkpoint("voiceover_start", idea_id=idea_id)
         voice = synthesize_v2_voice(script, workdir / "voice.wav", self.cfg)
         words = align_words_v2(
             Path(voice["path"]),
@@ -457,6 +458,7 @@ class Producer:
             config=self.cfg,
             boundaries=voice.get("boundaries") or [],
         )
+        checkpoint("voiceover_done", idea_id=idea_id, words=len(words))
         if not words:
             return self._skip_v2(idea_id, "V2 word alignment produced no captions")
 
@@ -465,9 +467,11 @@ class Producer:
             for scene in scenes
             if isinstance(scene, dict)
         ]
+        checkpoint("audio_mix_start", idea_id=idea_id)
         mixed_audio = build_audio_mix(
             Path(voice["path"]), words, cues, workdir / "audio", self.cfg
         )
+        checkpoint("audio_mix_done", idea_id=idea_id)
 
         progress("rendering", idea_id=idea_id)
         story_kind = str(
@@ -490,6 +494,7 @@ class Producer:
             )
 
         renderdir = workdir / "render"
+        checkpoint("render_pipeline_start", idea_id=idea_id)
         reel = render_v2_video(
             shots,
             images,
@@ -499,6 +504,7 @@ class Producer:
             config=self.cfg,
             workdir=renderdir,
         )
+        checkpoint("render_pipeline_done", idea_id=idea_id, duration=reel.get("duration"), size_bytes=reel.get("size"))
 
         progress("quality_check", idea_id=idea_id)
         quality = _v2_controller_quality(qa)
@@ -519,10 +525,12 @@ class Producer:
         metadata["spoken_script"] = script
 
         progress("storing", idea_id=idea_id)
+        checkpoint("upload_start", idea_id=idea_id, size_bytes=reel.get("size"))
         object_path = f"idea-{idea_id}/v2-{uuid.uuid4().hex}.mp4"
         video_url = self.db.upload_video(reel["path"], object_path)
         if not video_url:
             raise RuntimeError("V2 Supabase Storage upload returned no URL")
+        checkpoint("upload_done", idea_id=idea_id)
 
         self.cfg.output_dir.mkdir(parents=True, exist_ok=True)
         slug = _safe_slug(str(package.get("title") or idea.get("title")))

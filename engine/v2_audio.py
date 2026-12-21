@@ -686,7 +686,9 @@ def build_audio_mix(
     )
     mix_filter = (
         "[vo][ducked][sfx]amix=inputs=3:normalize=0,"
-        "loudnorm=I=-15:TP=-1.5:LRA=7,aresample=48000[aout]"
+        "dynaudnorm=f=150:g=11:p=0.90,"
+        "alimiter=limit=0.84:level=disabled,"
+        "aresample=48000[aout]"
     )
     command = [
         config.ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
@@ -699,6 +701,11 @@ def build_audio_mix(
         str(destination),
     ]
     run_command(command, cwd=workdir, timeout=300)
+    for stem in (music_path, fx_path):
+        try:
+            stem.unlink(missing_ok=True)
+        except Exception:
+            pass
     if not destination.exists() or destination.stat().st_size < 10_000:
         raise RuntimeError("FFmpeg did not produce a usable V2 audio mix")
     log.info("V2 audio mix ready: %.2fs, %.1f KB", total, destination.stat().st_size / 1024)

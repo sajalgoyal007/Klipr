@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import gc
 import io
 import json
 import logging
@@ -24,6 +25,15 @@ from PIL import Image
 from config import CFG, Config
 
 log = logging.getLogger("klipr.v2_visuals")
+
+
+def _checkpoint(stage: str, **fields: Any) -> None:
+    try:
+        from v2_renderer import checkpoint
+
+        checkpoint(stage, **fields)
+    except Exception:
+        pass
 
 KLEIN_MODEL = "@cf/black-forest-labs/flux-2-klein-4b"
 SCHNELL_MODEL = "@cf/black-forest-labs/flux-1-schnell"
@@ -397,6 +407,7 @@ def generate_scene_images(
     engines: list[str] = []
 
     for index, shot in enumerate(shots):
+        _checkpoint(f"plate_{index + 1}_generate_start", scene=index + 1)
         prompt = _shot_prompt(shot, index, style_text)
         reference_bytes = (
             reference_path.read_bytes()
@@ -406,10 +417,14 @@ def generate_scene_images(
             prompt, _shot_seed(shot, index), reference_bytes, config
         )
         image_path = _save_scene(payload, workdir, index)
+        del payload
+        del reference_bytes
+        gc.collect()
         images.append(image_path)
         engines.append("flux-2-klein-4b" if "klein" in model else "flux-1-schnell")
         if index == 0:
             _save_reference(image_path, reference_path)
+        _checkpoint(f"plate_{index + 1}_generate_done", scene=index + 1, model=model)
         log.info("V2 scene %s generated with %s", index + 1, model)
 
     summary = (

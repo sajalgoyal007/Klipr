@@ -7,9 +7,13 @@ is opened, so peak memory stays bounded on 512 MB tiers.
 
 from __future__ import annotations
 
+import gc
+import json
 import logging
+import os
 import shutil
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +22,43 @@ from media import probe_duration
 from utils import run_command
 
 log = logging.getLogger("klipr.v2_renderer")
+
+
+def rss_mb() -> float | None:
+    """Best-effort process RSS in MB (/proc on Linux, psutil/tasklist fallback)."""
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("VmRSS:"):
+                    return round(int(line.split()[1]) / 1024.0, 1)
+    except Exception:
+        pass
+    try:
+        import psutil  # type: ignore
+
+        return round(psutil.Process(os.getpid()).memory_info().rss / (1024 * 1024), 1)
+    except Exception:
+        return None
+
+
+def checkpoint(stage: str, **fields: Any) -> dict[str, Any]:
+    payload = {"stage": stage, "rss_mb": rss_mb(), "ts": round(time.time(), 3), **fields}
+    msg = "V2_RSS " + " ".join(f"{k}={v}" for k, v in payload.items())
+    log.info(msg)
+    print(msg, flush=True)
+    # Best-effort persistence for post-restart diagnosis (Render may lose logs).
+    try:
+        from db import Database
+        Database().client.table("controller_logs").insert({
+            "draft_id": None,
+            "passed": False,
+            "quality_score": 0,
+            "checks": {"v2_rss_checkpoint": payload},
+            "reason": msg[:500],
+        }).execute()
+    except Exception:
+        pass
+    return payload
 
 WIDTH = 720
 HEIGHT = 1280
@@ -167,12 +208,13 @@ def _render_beat(
     """Encode one still image into a short motion clip with one FFmpeg process."""
     command = [
         config.ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
-        "-threads", "1", "-filter_threads", "1",
+        "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1",
         "-loop", "1", "-framerate", str(FPS), "-t", f"{duration:.3f}",
         "-i", image.name,
         "-vf", beat_filter,
         "-an",
-        "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast", "-crf", "20",
+        "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast", "-crf", "25",
+        "-x264-params", "ref=1:bframes=0:mbtree=0:rc-lookahead=0:sync-lookahead=0:sliced-threads=0",
         "-pix_fmt", "yuv420p", "-r", str(FPS), "-t", f"{duration:.3f}",
         destination.name,
     ]
@@ -188,7 +230,7 @@ def _concat_clips(clips: list[Path], destination: Path, workdir: Path, config: C
     run_command(
         [
             config.ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
-            "-threads", "1", "-filter_threads", "1",
+            "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1",
             "-f", "concat", "-safe", "0", "-i", listing.name,
             "-c", "copy", "-movflags", "+faststart", destination.name,
         ],
@@ -208,14 +250,14 @@ def _finalize(
     """Burn captions, mux the mixed audio and write a faststart yuv420p MP4."""
     command = [
         config.ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
-        "-threads", "1", "-filter_threads", "1",
+        "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1",
         "-i", raw.name,
         "-i", str(audio_path.resolve()),
         "-vf", "ass=captions.ass:shaping=complex",
         "-map", "0:v:0", "-map", "1:a:0",
-        "-c:v", "libx264", "-threads", "1", "-preset", "veryfast", "-crf", "24",
-        "-maxrate", "2.2M", "-bufsize", "4.4M",
-        "-x264-params", "rc-lookahead=10:sync-lookahead=0",
+        "-c:v", "libx264", "-threads", "1", "-preset", "superfast", "-crf", "26",
+        "-maxrate", "1.8M", "-bufsize", "2.5M",
+        "-x264-params", "ref=1:bframes=0:mbtree=0:rc-lookahead=0:sync-lookahead=0:sliced-threads=0",
         "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "128k", "-ar", "48000",
         "-movflags", "+faststart", "-shortest",
@@ -263,21 +305,25 @@ def render_v2_video(
     owns_workspace = workdir is None
     workspace.mkdir(parents=True, exist_ok=True)
     clips: list[Path] = []
+    checkpoints: list[dict[str, Any]] = []
     try:
+        checkpoint("render_start", duration=round(duration, 3), scene_count=scene_count)
         captions = workspace / "captions.ass"
         if captions_path and Path(captions_path).exists():
             if Path(captions_path).resolve() != captions.resolve():
                 shutil.copyfile(captions_path, captions)
         else:
             build_ass(words, captions, config)
+        checkpoints.append(checkpoint("captions_ready"))
 
         for scene in range(scene_count):
             beat_duration = (boundaries[scene + 1] - boundaries[scene]) / BEATS_PER_SCENE
-            source = images[scene]
-            source = Path(source)
+            source = Path(images[scene])
             suffix = source.suffix.lower() if source.suffix.lower() in _IMAGE_SUFFIXES else ".jpg"
             local = workspace / f"scene_{scene:02d}{suffix}"
             shutil.copyfile(source, local)
+            gc.collect()
+            checkpoints.append(checkpoint(f"plate_{scene + 1}_loaded", scene=scene + 1))
             try:
                 for beat in range(BEATS_PER_SCENE):
                     index = scene * BEATS_PER_SCENE + beat
@@ -288,13 +334,32 @@ def render_v2_video(
                         beat_duration, config,
                     )
                     clips.append(clip)
+                    checkpoints.append(checkpoint(f"beat_{index + 1}_rendered", scene=scene + 1, beat=beat + 1))
             finally:
                 # Release the plate before opening the next scene.
                 local.unlink(missing_ok=True)
+                gc.collect()
 
         raw = workspace / "video_raw.mp4"
+        checkpoints.append(checkpoint("concat_start", clips=len(clips)))
         _concat_clips(clips, raw, workspace, config)
+        # Remove beat clips before final encode.
+        for clip in clips:
+            try:
+                clip.unlink(missing_ok=True)
+            except Exception:
+                pass
+        gc.collect()
+        checkpoints.append(checkpoint("concat_done"))
+
+        checkpoints.append(checkpoint("caption_burn_final_mux_start"))
         _finalize(raw, captions, audio_path, destination, workspace, config)
+        try:
+            raw.unlink(missing_ok=True)
+        except Exception:
+            pass
+        gc.collect()
+        checkpoints.append(checkpoint("caption_burn_final_mux_done", size_bytes=destination.stat().st_size if destination.exists() else 0))
 
         if not destination.exists() or destination.stat().st_size < 50_000:
             raise RuntimeError("V2 render finished but produced an unusable MP4")
@@ -308,6 +373,7 @@ def render_v2_video(
             "clips": len(clips),
             "duration": round(final_duration, 3),
             "size": destination.stat().st_size,
+            "rss_checkpoints": checkpoints,
         }
     finally:
         if owns_workspace:
