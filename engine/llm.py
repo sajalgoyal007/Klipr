@@ -3552,7 +3552,7 @@ Write ONE self-contained cinematic micro-story in natural, spoken bolchal North 
 NON-NEGOTIABLE STORY RULES:
 - The first 3 seconds must hit with an immediate VISUAL CONTRADICTION or curiosity-question hook: two things that cannot both be true, seen in one frame. Never open with "क्या आप जानते हैं" and never open with "दोस्तों". No warm-up, no lecture, no "इस वीडियो में".
 - Drop a fresh visual clue every 2–4 seconds. Move in a straight line: concrete problem → discovery → memorable payoff. The final 3 seconds must deliver a concrete surprise/payoff that answers the opening contradiction; never end on a flat textbook summary.
-- If the fact packet contains the ₹150 cart-hire cost (या 150 रुपये/₹150 बैलगाड़ी किराया), end on that punchline in the final shot.
+- If the fact packet includes a surprising concrete cost/quantity (only from allowed_quantities), end on that punchline in the final shot. Never invent any number.
 - Write the way people actually talk in North India (bolchal). Simple, direct, speakable Devanagari Hindi only. No romanized Hindi, no English narration, no invented idioms or gibberish.
 - Use natural spoken phrasing where it fits: "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला".
 - BANNED stiff/newsreader phrases (never use): "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया".
@@ -3604,7 +3604,7 @@ Return STRICT JSON:
 }
 
 A perfect review totals 100. Be conservative: 25/25 grounding is reserved for a script with zero unsupported quantities and zero uncited factual beats.
-Style rules: penalize stiff phrases like "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया". Reward natural spoken words like "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला" when context fits. If the fact packet includes ₹150 cart-hire cost and the script misses that punchline, mark payoff weak/repairable."""
+Style rules: penalize stiff phrases like "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया". Reward natural spoken words like "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला" when context fits. If the fact packet includes a surprising concrete allowed quantity/cost and the script misses that punchline, mark payoff weak/repairable."""
 
 
 def _v2_fact_text(fact_packet: dict[str, Any]) -> str:
@@ -3665,7 +3665,7 @@ def _v2_writer_prompt(
         f"WINNING HOOK PATTERNS (study, do not copy):\n{hooks}\n\n"
         f"AVOID THESE ANGLES:\n{avoid}\n\n"
         "WORD BUDGET: 72–85 Devanagari words total (32–40s), 11–14 per shot, 6–12 words per punchy line. "
-        "Use spoken bolchal Hindi, banned newsreader phrases, and end with a concrete surprise/payoff (use ₹150 cart-hire punchline if fact packet contains it). "
+        "Use spoken bolchal Hindi, banned newsreader phrases, and end with a concrete surprise/payoff using only an allowed quantity from the fact packet. "
         "The script must equal the six scene texts joined with single spaces.\n"
         "Write the approved six-shot V2 package now. Return JSON only."
     )
@@ -4120,7 +4120,7 @@ def _v2_repair_texts(
         )
         + "\n\n"
         + _v2_fact_text(package.get("fact_packet") or {})
-        + "\n\nReturn only the corrected six texts as JSON. Total 72–85 words. End with a concrete payoff (₹150 cart-hire punchline if fact packet contains it)."
+        + "\n\nReturn only the corrected six texts as JSON. Total 72–85 words. End with a concrete payoff using only an allowed quantity from the fact packet."
     )
     data: dict[str, Any] | None = None
     if _clean_value(getattr(config, "gemini_api_key", "")):
