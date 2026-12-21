@@ -3645,6 +3645,7 @@ def _v2_fact_text(fact_packet: dict[str, Any]) -> str:
         + ("\n".join(lines) if lines else "(none)")
         + "\nALLOWED QUANTITIES (digits or Hindi words): "
         + (allowed or "(none)")
+        + "\nMonths may be written in English or Hindi (जनवरी…दिसंबर), but only when that month is present in the approved claims above."
         + "\nIMPORTANT: If allowed quantities is (none), do not write any number, date, year, month, percent, multiplier, or rupee amount at all — even if facts mention them."
     )
 
@@ -3668,7 +3669,7 @@ def _v2_writer_prompt(
         f"WINNING HOOK PATTERNS (study, do not copy):\n{hooks}\n\n"
         f"AVOID THESE ANGLES:\n{avoid}\n\n"
         "WORD BUDGET: 68–88 Devanagari words total (30–40s), 6 shots × 11–15 words, 6–12 words per punchy line. "
-        "Use spoken bolchal Hindi, banned newsreader phrases, and end with a concrete surprise/payoff using only an allowed quantity from the fact packet. "
+        "Use spoken bolchal Hindi, avoid banned newsreader phrases, and end with a concrete surprise/payoff using only an allowed quantity from the fact packet. "
         "The script must equal the six scene texts joined with single spaces.\n"
         "Write the approved six-shot V2 package now. Return JSON only."
     )
@@ -3676,8 +3677,11 @@ def _v2_writer_prompt(
         prompt += (
             "\n\nREWRITE REQUIRED — strict QA rejected the previous draft: "
             f"{truncate(str(feedback), 500)}\n"
-            "Fix exactly that problem, keep the same idea, and return the full "
-            "corrected JSON only."
+            "Fix exactly that problem while keeping the same idea, every supported "
+            "month/date/year and every allowed quantity unchanged. Never add a "
+            "number, month, year, percentage, multiplier, rupee amount or quote that "
+            "is not in the fact packet, and never use a banned newsreader phrase. "
+            "Return the full corrected JSON only."
         )
     return prompt
 
@@ -3923,6 +3927,54 @@ def _v2_allowed_quantity_texts(fact_packet: dict[str, Any]) -> set[str]:
     return out
 
 
+# Bilingual month aliases: a Hindi month is allowed only when the matching
+# English/Hindi month is genuinely present in the cited fact-packet evidence.
+V2_MONTH_ALIASES: dict[str, tuple[str, ...]] = {
+    "january": ("january", "जनवरी"),
+    "february": ("february", "फ़रवरी", "फरवरी"),
+    "march": ("march", "मार्च"),
+    "april": ("april", "अप्रैल"),
+    "may": ("may", "मई"),
+    "june": ("june", "जून"),
+    "july": ("july", "जुलाई"),
+    "august": ("august", "अगस्त"),
+    "september": ("september", "सितंबर", "सितम्बर"),
+    "october": ("october", "अक्टूबर", "अक्तूबर"),
+    "november": ("november", "नवंबर", "नवम्बर"),
+    "december": ("december", "दिसंबर", "दिसम्बर"),
+}
+
+
+def _v2_evidence_texts(fact_packet: dict[str, Any]) -> set[str]:
+    """All approved quantity/claim text used to support dates and numbers."""
+    texts = set(_v2_allowed_quantity_texts(fact_packet))
+    claims = (
+        fact_packet.get("claims")
+        or fact_packet.get("approved_claims")
+        or fact_packet.get("facts")
+        or []
+    ) if isinstance(fact_packet, dict) else []
+
+    def add(value: Any) -> None:
+        if isinstance(value, dict):
+            for key in ("text", "statement", "claim", "value", "quantity"):
+                item = value.get(key)
+                if isinstance(item, (str, int, float)) and str(item).strip():
+                    texts.add(str(item).strip().lower())
+        elif isinstance(value, (str, int, float)) and str(value).strip():
+            texts.add(str(value).strip().lower())
+
+    if isinstance(claims, dict):
+        for item in claims.values():
+            add(item)
+    elif isinstance(claims, (list, tuple, set)):
+        for item in claims:
+            add(item)
+    for fact in (fact_packet.get("facts") or []) if isinstance(fact_packet, dict) else []:
+        add(fact)
+    return texts
+
+
 def _v2_has_unsupported_number_or_fact(script: str, fact_packet: dict[str, Any]) -> tuple[bool, list[str]]:
     """Deterministic anti-hallucination check for numbers/dates/unsupported quantities."""
     reasons: list[str] = []
@@ -3930,9 +3982,8 @@ def _v2_has_unsupported_number_or_fact(script: str, fact_packet: dict[str, Any])
     normalized = text.translate(_DEVANAGARI_DIGITS)
     allowed = _v2_allowed_quantities(fact_packet)
     allowed_texts = _v2_allowed_quantity_texts(fact_packet)
-    fact_text_blob = " ".join(
-        str((f.get("text") or f.get("statement") or "")) for f in (fact_packet.get("facts") or []) if isinstance(f, dict)
-    ).lower()
+    evidence_texts = _v2_evidence_texts(fact_packet)
+    evidence_blob = " ".join(evidence_texts)
 
     for quantity in _v2_extract_quantities(text):
         if _v2_quantity_unsupported(quantity, allowed):
@@ -3971,35 +4022,29 @@ def _v2_has_unsupported_number_or_fact(script: str, fact_packet: dict[str, Any])
 
     for word in _V2_HINDI_NUMBER_WORDS:
         if re.search(rf"(?<![\w\u0900-\u097f]){re.escape(word)}(?![\w\u0900-\u097f])", text):
-            if not any(word in t for t in allowed_texts):
-                reasons.append(f"unsupported Hindi number word {word}")
+            if any(word in t for t in evidence_texts):
+                continue
+            value = _V2_NUM_WORDS.get(word, _V2_NUM_SCALES.get(word))
+            if value is not None:
+                if not _v2_quantity_unsupported((float(value), ""), allowed):
+                    continue
+                # Small unitless numerals are ordinary discourse, not claims.
+                if float(value).is_integer() and 1 <= value <= 9:
+                    continue
+            reasons.append(f"unsupported Hindi number word {word}")
 
-    month_aliases = {
-        "january": ["january", "जनवरी"],
-        "february": ["february", "फ़रवरी", "फरवरी"],
-        "march": ["march", "मार्च"],
-        "april": ["april", "अप्रैल"],
-        "may": ["may", "मई"],
-        "june": ["june", "जून"],
-        "july": ["july", "जुलाई"],
-        "august": ["august", "अगस्त"],
-        "september": ["september", "सितंबर", "सितम्बर"],
-        "october": ["october", "अक्टूबर", "अक्तूबर"],
-        "november": ["november", "नवंबर", "नवम्बर"],
-        "december": ["december", "दिसंबर", "दिसम्बर"],
-    }
     for word in _V2_HINDI_DATE_WORDS:
         if re.search(rf"(?<![\w\u0900-\u097f]){re.escape(word)}(?![\w\u0900-\u097f])", text):
             aliases = None
             low = word.lower()
-            for group in month_aliases.values():
+            for group in V2_MONTH_ALIASES.values():
                 if low in [g.lower() for g in group]:
                     aliases = group
                     break
             if aliases:
-                if not any(alias.lower() in t.lower() for t in allowed_texts for alias in aliases):
+                if not any(alias.lower() in evidence_blob for alias in aliases):
                     reasons.append(f"unsupported date/time word {word}")
-            elif not any(word in t for t in allowed_texts):
+            elif not any(word in t for t in evidence_texts):
                 reasons.append(f"unsupported date/time word {word}")
 
     # De-duplicate while preserving order.
@@ -4229,13 +4274,13 @@ def _v2_script_word_count(package: dict[str, Any]) -> int:
 
 _V2_WORD_REPAIR_SYSTEM_PROMPT = """You are a Hindi copy editor for Klipr.
 Return STRICT JSON only: {"texts":["...","...","...","...","...","..."]}.
-Rewrite the six supplied Devanagari Hindi scene texts so the total is 68–88 Devanagari words (target ~78, 11–15 per shot). Keep the same story order, the same facts and the opening contradiction. Add no numbers, dates or facts.
+Rewrite the six supplied Devanagari Hindi scene texts so the total is 68–88 Devanagari words (target ~78, 11–15 per shot). Keep the same story order, the same facts, every supported month/date/year and the opening contradiction. Add no numbers, months, dates, years or facts, and never introduce a banned newsreader phrase.
 Each text must be pure spoken bolchal Hindi only: short punchy lines, no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Avoid newsreader phrases; keep the ending as a concrete payoff."""
 
 
 _V2_QA_REPAIR_SYSTEM_PROMPT = """You are a Hindi script editor for Klipr.
 Return STRICT JSON only: {"texts":["...","...","...","...","...","..."]}.
-Rewrite ONLY the six supplied Devanagari Hindi scene texts. Fix ONLY the flagged issues; preserve all passing lines and claim citations. Keep the same story order, the same approved facts and the same visual beats. Fix broken gender agreement, weak hooks, unsupported claims, newsreader/textbook Hindi, and flat chronological endings. Add no numbers, dates, quotes or new facts. The total must be 68–88 Devanagari words (target ~78, 11–15 per shot), with natural spoken North Indian bolchal Hindi grammar.
+Rewrite ONLY the six supplied Devanagari Hindi scene texts. Fix ONLY the flagged issues; preserve all passing lines and claim citations. Keep the same story order, the same approved facts, every supported month/date/year and the same visual beats. Fix broken gender agreement, weak hooks, unsupported claims, newsreader/textbook Hindi, and flat chronological endings. Add no numbers, months, dates, years, quotes or new facts. The total must be 68–88 Devanagari words (target ~78, 11–15 per shot), with natural spoken North Indian bolchal Hindi grammar.
 Use punchy 6–12 word lines where natural. Prefer spoken words like "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला" when context fits.
 BANNED: "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया".
 Each text must be pure spoken Hindi only: no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Never open with "क्या आप जानते हैं", "क्या आपने कभी सोचा है" or "दोस्तों". End with a concrete surprise/payoff using only an allowed quantity from the fact packet (never invent)."""

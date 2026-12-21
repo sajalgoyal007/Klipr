@@ -50,6 +50,36 @@ class V2Tests(unittest.TestCase):
         self.assertIn(1981, llm._v2_allowed_quantities(packet)[0])
         self.assertTrue(llm._v2_quantity_unsupported((1981, "%"), llm._v2_allowed_quantities(packet)))
 
+    def test_bilingual_month_and_number_evidence(self):
+        packet = {
+            "allowed_quantities": ["19", "1981", "3"],
+            "claims": [{
+                "fact_id": "apple-02",
+                "statement": "Launched on June 19, 1981 by the third development flight.",
+                "allowed_quantities": ["19", "1981", "3"],
+            }],
+            "facts": [{
+                "fact_id": "apple-02",
+                "statement": "Launched on June 19, 1981 by the third development flight.",
+                "allowed_quantities": ["19", "1981", "3"],
+            }],
+        }
+        supported = llm._v2_has_unsupported_number_or_fact(
+            "जून में तीन और उन्नीस, 1981", packet
+        )[1]
+        self.assertEqual(supported, [])
+        invented = llm._v2_has_unsupported_number_or_fact(
+            "सौ साल में 1900", packet
+        )[1]
+        self.assertTrue(any("सौ" in reason for reason in invented))
+        self.assertTrue(any("1900" in reason for reason in invented))
+        prompt = llm._v2_writer_prompt(
+            {"title": "Apple"}, packet, "general", None, "word count 100"
+        )
+        self.assertIn("every supported", prompt)
+        self.assertIn("avoid banned newsreader phrases", prompt)
+        self.assertIn("BANNED stiff/newsreader phrases", llm.V2_WRITER_SYSTEM_PROMPT)
+
     def test_unavailable_reviewer_cannot_heuristically_pass(self):
         cfg = replace(CFG, groq_api_key="")
         with patch.object(llm, "heuristic_quality", side_effect=AssertionError("heuristic called")):
@@ -74,7 +104,7 @@ class V2Tests(unittest.TestCase):
             v2_renderer.build_ass([{"word": w, "start": i, "end": i + .8}
                                    for i, w in enumerate("अंतरिक्ष में उपग्रह गया".split())], path)
             text = path.read_text(encoding="utf-8")
-        for expected in ("Noto Sans Devanagari", "52", "\\pos(330,800)", "अंतरिक्ष", "&H0052D5FF&", "\\k"):
+        for expected in ("Noto Sans Devanagari", "58", "\\pos(330,800)", "अंतरिक्ष", "&H0052D5FF&", "\\k"):
             self.assertIn(expected, text)
 
     def test_renderer_cleanup_on_failure(self):
