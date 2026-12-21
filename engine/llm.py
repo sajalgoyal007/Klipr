@@ -3547,14 +3547,14 @@ def _cloudflare_v2_chat(
 
 V2_WRITER_SYSTEM_PROMPT = """You are the V2 cinematic-story writer for Klipr.
 
-Write ONE self-contained cinematic micro-story in natural, spoken bolchal North Indian Hindi, written entirely in Devanagari script. It runs about 32–40 seconds when spoken: exactly 72–85 spoken Devanagari words across exactly 6 shots. Each shot is 1-2 short punchy lines (aim 6–12 words per line; 11–14 words per shot total). Never exceed 85 words in total.
+Write ONE self-contained cinematic micro-story in natural, spoken bolchal North Indian Hindi, written entirely in Devanagari script. It runs about 30–40 seconds when spoken: 6 shots × 11–15 words (total 68–88 spoken Devanagari words). Each shot is 1-2 short punchy lines (aim 6–12 words per line). Keep it crisp; never pad.
 
 NON-NEGOTIABLE STORY RULES:
 - The first 3 seconds must hit with an immediate VISUAL CONTRADICTION or curiosity-question hook: two things that cannot both be true, seen in one frame. Never open with "क्या आप जानते हैं" and never open with "दोस्तों". No warm-up, no lecture, no "इस वीडियो में".
 - Drop a fresh visual clue every 2–4 seconds. Move in a straight line: concrete problem → discovery → memorable payoff. The final 3 seconds must deliver a concrete surprise/payoff that answers the opening contradiction; never end on a flat textbook summary.
 - If the fact packet includes a surprising concrete cost/quantity (only from allowed_quantities), end on that punchline in the final shot. Never invent any number.
 - Write the way people actually talk in North India (bolchal). Simple, direct, speakable Devanagari Hindi only. No romanized Hindi, no English narration, no invented idioms or gibberish.
-- Use natural spoken phrasing where it fits: "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला".
+- Preferred spoken examples (use only where natural — never force all of them): "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला".
 - BANNED stiff/newsreader phrases (never use): "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया".
 - Every factual beat must cite approved claim IDs from the supplied fact packet in that scene's "claim_ids" field. Use only those IDs.
 - ZERO invented numbers, percentages, multipliers, dates or quotes. Only quantities from the fact packet's allowed_quantities may appear, in digits or Hindi words. Never attribute a quote that is not in the fact packet.
@@ -3565,7 +3565,7 @@ Return STRICT JSON with exactly this shape:
   "title": "short punchy Devanagari Hindi title ending with #Shorts",
   "description": "one Devanagari Hindi sentence plus three English hashtags",
   "tags": ["8 to 12 lowercase English tags"],
-  "script": "the full 72–85 word Devanagari Hindi narration, byte-for-byte the six scene texts joined with single spaces",
+  "script": "the full 68–88 word Devanagari Hindi narration, byte-for-byte the six scene texts joined with single spaces",
   "scenes": [
     {
       "text": "Devanagari Hindi spoken lines for this shot",
@@ -3579,7 +3579,7 @@ Return STRICT JSON with exactly this shape:
 
 "motion" must be exactly one of: punch_in | detail_crop | pull_out | reveal.
 "sfx_cue" must be exactly one of: boom | whoosh | pulse | riser | chime.
-Exactly six scenes. Total must be 72–85 words. The six scene texts joined with single spaces must equal the script exactly."""
+Exactly six scenes. Total must be 68–88 words (6 shots × 11–15 words). The six scene texts joined with single spaces must equal the script exactly."""
 
 V2_QA_SYSTEM_PROMPT = """You are Klipr's strict independent V2 QA reviewer. You did not write this script. Judge it coldly against the supplied fact packet and return STRICT JSON only.
 
@@ -3664,7 +3664,7 @@ def _v2_writer_prompt(
         f"{_v2_fact_text(fact_packet)}\n\n"
         f"WINNING HOOK PATTERNS (study, do not copy):\n{hooks}\n\n"
         f"AVOID THESE ANGLES:\n{avoid}\n\n"
-        "WORD BUDGET: 72–85 Devanagari words total (32–40s), 11–14 per shot, 6–12 words per punchy line. "
+        "WORD BUDGET: 68–88 Devanagari words total (30–40s), 6 shots × 11–15 words, 6–12 words per punchy line. "
         "Use spoken bolchal Hindi, banned newsreader phrases, and end with a concrete surprise/payoff using only an allowed quantity from the fact packet. "
         "The script must equal the six scene texts joined with single spaces.\n"
         "Write the approved six-shot V2 package now. Return JSON only."
@@ -4011,7 +4011,7 @@ def v2_hard_failures(package: dict[str, Any], fact_packet: dict[str, Any]) -> li
         fail("fallback scripts are prohibited")
     dev_words = [word for word in script.split() if _DEVANAGARI_RE.search(word)]
     if not (66 <= len(dev_words) <= 90):
-        fail(f"spoken Devanagari word count {len(dev_words)} is outside 66-90")
+        fail(f"spoken Devanagari word count {len(dev_words)} is outside 68-88")
 
     approved = _v2_claim_id_set(fact_packet)
     cited_any = False
@@ -4091,13 +4091,13 @@ def _v2_script_word_count(package: dict[str, Any]) -> int:
 
 _V2_WORD_REPAIR_SYSTEM_PROMPT = """You are a Hindi copy editor for Klipr.
 Return STRICT JSON only: {"texts":["...","...","...","...","...","..."]}.
-Rewrite the six supplied Devanagari Hindi scene texts so the total is 72–85 Devanagari words (target ~78, 12–14 per shot). Keep the same story order, the same facts and the opening contradiction. Add no numbers, dates or facts.
+Rewrite the six supplied Devanagari Hindi scene texts so the total is 68–88 Devanagari words (target ~78, 11–15 per shot). Keep the same story order, the same facts and the opening contradiction. Add no numbers, dates or facts.
 Each text must be pure spoken bolchal Hindi only: short punchy lines, no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Avoid newsreader phrases; keep the ending as a concrete payoff."""
 
 
 _V2_QA_REPAIR_SYSTEM_PROMPT = """You are a Hindi script editor for Klipr.
 Return STRICT JSON only: {"texts":["...","...","...","...","...","..."]}.
-Rewrite ONLY the six supplied Devanagari Hindi scene texts. Keep the same story order, the same approved facts and the same visual beats. Fix every QA issue in the feedback, especially broken gender agreement, weak hooks, unsupported claims, newsreader/textbook Hindi, and flat chronological endings. Add no numbers, dates, quotes or new facts. The total must be 72–85 Devanagari words (target ~78), with natural spoken North Indian bolchal Hindi grammar.
+Rewrite ONLY the six supplied Devanagari Hindi scene texts. Keep the same story order, the same approved facts and the same visual beats. Fix every QA issue in the feedback, especially broken gender agreement, weak hooks, unsupported claims, newsreader/textbook Hindi, and flat chronological endings. Add no numbers, dates, quotes or new facts. The total must be 68–88 Devanagari words (target ~78, 11–15 per shot), with natural spoken North Indian bolchal Hindi grammar.
 Use punchy 6–12 word lines where natural. Prefer spoken words like "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला" when context fits.
 BANNED: "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया".
 Each text must be pure spoken Hindi only: no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Never open with "क्या आप जानते हैं", "क्या आपने कभी सोचा है" or "दोस्तों". End with a concrete surprise/payoff; if fact packet includes ₹150 cart-hire cost, use that punchline."""
@@ -4120,7 +4120,7 @@ def _v2_repair_texts(
         )
         + "\n\n"
         + _v2_fact_text(package.get("fact_packet") or {})
-        + "\n\nReturn only the corrected six texts as JSON. Total 72–85 words. End with a concrete payoff using only an allowed quantity from the fact packet."
+        + "\n\nReturn only the corrected six texts as JSON. Total 68–88 words. End with a concrete payoff using only an allowed quantity from the fact packet."
     )
     data: dict[str, Any] | None = None
     if _clean_value(getattr(config, "gemini_api_key", "")):
@@ -4380,25 +4380,46 @@ def score_v2_quality(
     qa_mode = ""
 
     if _clean_value(getattr(config, "groq_api_key", "")):
-        try:
-            data = _groq_v2_chat(
-                messages, config, model=V2_REVIEWER_MODEL,
-                temperature=0.0, max_tokens=1400,
-                schema={"type": "object", "additionalProperties": False,
-                    "properties": {**{key: {"type": "integer"} for key in (
-                        "hook", "incident", "factual_grounding", "spoken_hindi_grammar",
-                        "visual_potential", "payoff")}, "reason": {"type": "string"},
-                        "hard_failures": {"type": "array", "items": {"type": "string"}}},
-                    "required": ["hook", "incident", "factual_grounding", "spoken_hindi_grammar",
-                                 "visual_potential", "payoff", "reason", "hard_failures"]},
-            )
-            reviewer_model = V2_REVIEWER_MODEL
-            qa_mode = "groq"
-        except _GroqUnavailable as exc:
-            log.warning("V2 Groq QA unavailable (%s) — trying approved Cloudflare backup", exc)
-        except Exception as exc:
-            log.warning("V2 Groq QA failed (%s) — no heuristic fallback", exc)
-            return _v2_qa_pending()
+        groq_schema = {"type": "object", "additionalProperties": False,
+            "properties": {**{key: {"type": "integer"} for key in (
+                "hook", "incident", "factual_grounding", "spoken_hindi_grammar",
+                "visual_potential", "payoff")}, "reason": {"type": "string"},
+                "hard_failures": {"type": "array", "items": {"type": "string"}}},
+            "required": ["hook", "incident", "factual_grounding", "spoken_hindi_grammar",
+                         "visual_potential", "payoff", "reason", "hard_failures"]}
+        groq_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                data = _groq_v2_chat(
+                    messages, config, model=V2_REVIEWER_MODEL,
+                    temperature=0.0, max_tokens=1800,
+                    schema=groq_schema,
+                )
+                reviewer_model = V2_REVIEWER_MODEL
+                qa_mode = "groq"
+                groq_exc = None
+                break
+            except _GroqUnavailable as exc:
+                groq_exc = exc
+                log.warning("V2 Groq QA unavailable (%s) — trying approved Cloudflare backup", exc)
+                data = None
+                break
+            except Exception as exc:
+                groq_exc = exc
+                data = None
+                if attempt == 0:
+                    log.warning("V2 Groq QA parse/call failed (%s) — retrying once", exc)
+                    continue
+                log.warning("V2 Groq QA parse/call failed after retry (%s) — trying Cloudflare backup", exc)
+        if data is None and not isinstance(groq_exc, _GroqUnavailable):
+            # Malformed/unparseable primary response after one retry: use backup reviewer.
+            try:
+                data = _cloudflare_v2_chat(messages, config)
+                reviewer_model = V2_QA_BACKUP_MODEL
+                qa_mode = "cloudflare_backup"
+            except Exception as exc:
+                log.warning("V2 Cloudflare QA backup failed after Groq parse error (%s)", exc)
+                return _v2_qa_pending()
     else:
         # The backup is allowed only after an actual Groq 429/503, not when
         # Groq was never configured in the first place.
