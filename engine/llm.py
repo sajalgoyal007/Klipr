@@ -3645,6 +3645,7 @@ def _v2_fact_text(fact_packet: dict[str, Any]) -> str:
         + ("\n".join(lines) if lines else "(none)")
         + "\nALLOWED QUANTITIES (digits or Hindi words): "
         + (allowed or "(none)")
+        + "\nIMPORTANT: If allowed quantities is (none), do not write any number, date, year, month, percent, multiplier, or rupee amount at all — even if facts mention them."
     )
 
 
@@ -3929,6 +3930,9 @@ def _v2_has_unsupported_number_or_fact(script: str, fact_packet: dict[str, Any])
     normalized = text.translate(_DEVANAGARI_DIGITS)
     allowed = _v2_allowed_quantities(fact_packet)
     allowed_texts = _v2_allowed_quantity_texts(fact_packet)
+    fact_text_blob = " ".join(
+        str((f.get("text") or f.get("statement") or "")) for f in (fact_packet.get("facts") or []) if isinstance(f, dict)
+    ).lower()
 
     for quantity in _v2_extract_quantities(text):
         if _v2_quantity_unsupported(quantity, allowed):
