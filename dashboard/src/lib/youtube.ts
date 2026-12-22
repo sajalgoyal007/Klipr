@@ -200,10 +200,28 @@ export async function uploadToYouTube(
 }
 
 /** Publish one draft immediately, marking it posted on success. */
+export interface PublishDraftOptions {
+  manualOverride?: boolean;
+  caller?: string;
+}
+
+function isReviewDraft(draft: Draft): boolean {
+  const meta = (draft.metadata ?? {}) as Record<string, unknown>;
+  const reviewRequired = meta.review_required === true || String(meta.review_required).toLowerCase() === "true";
+  const metaStatus = String(meta.status || "").toLowerCase();
+  return draft.status === "review" || reviewRequired || metaStatus === "review";
+}
+
+/** Publish one draft immediately, marking it posted on success. */
 export async function publishDraft(
   sb: SupabaseClient,
   draft: Draft,
+  options: PublishDraftOptions = {},
 ): Promise<{ draft: Draft; videoId: string; watchUrl: string }> {
+  if (isReviewDraft(draft) && !options.manualOverride) {
+    throw new Error("Review-only draft cannot be published without an explicit manual override.");
+  }
+
   const { data: settings, error } = await sb
     .from("settings")
     .select("*")
@@ -225,12 +243,14 @@ export async function publishDraft(
   if (claimError || !claimed) throw new Error("Draft already published, rejected, or publication is in progress. Check its upload before retrying.");
   const videoId = await uploadToYouTube(accessToken, draft, bytes);
 
+  const publishedAt = new Date().toISOString();
   const { data: updated, error: updateError } = await sb
     .from("drafts")
     .update({
       status: "posted",
       youtube_video_id: videoId,
-      scheduled_for: draft.scheduled_for ?? new Date().toISOString(),
+      scheduled_for: draft.scheduled_for ?? publishedAt,
+      published_at: publishedAt,
     })
     .eq("id", draft.id)
     .select("*")
@@ -238,6 +258,18 @@ export async function publishDraft(
 
   if (updateError) {
     throw new Error(`Uploaded to YouTube (${videoId}) but could not update the draft: ${updateError.message}`);
+  }
+
+  try {
+    await sb.from("controller_logs").insert({
+      draft_id: draft.id,
+      passed: true,
+      quality_score: 0,
+      checks: { publish: { caller: options.caller ?? "unknown", manual_override: Boolean(options.manualOverride) } },
+      reason: `Published via ${options.caller ?? "unknown"}`,
+    });
+  } catch {
+    // Audit logging must never leak secrets; publish already succeeded.
   }
 
   return {
@@ -262,7 +294,7 @@ export async function publishDueDrafts(limit = 5): Promise<{
   const { data: drafts, error } = await sb
     .from("drafts")
     .select("*")
-    .in("status", ["scheduled", "approved"])
+    .eq("status", "scheduled")
     .lte("scheduled_for", now)
     .order("scheduled_for", { ascending: true })
     .limit(Math.max(1, Math.min(limit, 10)));
@@ -271,8 +303,13 @@ export async function publishDueDrafts(limit = 5): Promise<{
 
   const results: PublishResult[] = [];
   for (const row of (drafts ?? []) as Draft[]) {
+    const meta = (row.metadata ?? {}) as Record<string, unknown>;
+    if (isReviewDraft(row) || meta.review_required === true || String(meta.review_required).toLowerCase() === "true") {
+      results.push({ draftId: row.id, ok: false, error: "Skipped: review-only draft requires explicit manual publish." });
+      continue;
+    }
     try {
-      const published = await publishDraft(sb, row);
+      const published = await publishDraft(sb, row, { caller: "dashboard_cron_publish" });
       results.push({ draftId: row.id, ok: true, videoId: published.videoId, watchUrl: published.watchUrl });
     } catch (err) {
       results.push({ draftId: row.id, ok: false, error: errorMessage(err) });

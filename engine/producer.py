@@ -535,6 +535,10 @@ class Producer:
         checkpoint("voiceover", idea_id=idea_id, words=len(words), alignment_mode=alignment_mode)
         if not words:
             return self._skip_v2(idea_id, "V2 word alignment produced no captions")
+        if alignment_mode in {"duration_proportional", "groq_span_proportional", "edge_span_proportional"}:
+            qa = dict(qa)
+            qa.setdefault("qa_warnings", [])
+            qa["qa_warnings"] = list(qa.get("qa_warnings") or []) + [f"alignment_fallback:{alignment_mode}"]
 
         cues = [
             {"kind": str(scene.get("sfx_cue") or "clue")}

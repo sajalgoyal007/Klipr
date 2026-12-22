@@ -14,6 +14,7 @@ interface DraftPatch {
   tags?: unknown;
   script?: unknown;
   action?: unknown;
+  confirmReviewPublish?: unknown;
 }
 
 function cleanTags(value: unknown): string[] | null {
@@ -132,11 +133,15 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     }
 
     if (action === "post_now") {
+      const meta = ((draft as Draft & { metadata?: Record<string, unknown> }).metadata ?? {}) as Record<string, unknown>;
+      const reviewOnly = draft.status === "review" || meta.review_required === true || String(meta.review_required).toLowerCase() === "true";
+      if (reviewOnly && body.confirmReviewPublish !== true) {
+        return jsonError("Review-only draft requires confirmReviewPublish=true before manual publish", 409);
+      }
       const { draft: posted, videoId, watchUrl } = await publishDraft(sb, {
         ...draft,
-        status: "approved",
         scheduled_for: draft.scheduled_for ?? new Date().toISOString(),
-      });
+      }, { manualOverride: reviewOnly && body.confirmReviewPublish === true, caller: "dashboard_post_now" });
       return NextResponse.json({ draft: posted, published: { videoId, watchUrl } });
     }
 

@@ -17,6 +17,7 @@ import re
 import time
 import unicodedata
 import wave
+from difflib import SequenceMatcher
 from array import array
 from pathlib import Path
 from typing import Any
@@ -397,9 +398,30 @@ def synthesize_v2_voice(
 
 def _norm_word(value: Any) -> str:
     """Normalize ASR/Hindi tokens without changing the displayed spelling."""
-    text = unicodedata.normalize("NFC", str(value or "")).lower()
-    return _PUNCT.sub("", text).strip()
+    text = unicodedata.normalize("NFC", str(value or "")).lower().replace("?", "")
+    text = _PUNCT.sub("", text).strip()
+    aliases = {
+        "isro": "????", "apple": "?????", "satellite": "????????",
+        "0": "?", "1": "?", "2": "?", "3": "?", "4": "?",
+        "5": "?", "6": "?", "7": "?", "8": "?", "9": "?",
+    }
+    return aliases.get(text, text)
 
+
+def _token_weight(token: str) -> int:
+    cleaned = re.sub(r"[\s\W_]+", "", str(token or ""), flags=re.UNICODE)
+    return max(1, len(cleaned))
+
+
+def _speech_span(words: list[dict], total: float) -> tuple[float, float]:
+    starts = [float(w.get("start") or 0.0) for w in words if float(w.get("end") or 0.0) > float(w.get("start") or 0.0)]
+    ends = [float(w.get("end") or 0.0) for w in words if float(w.get("end") or 0.0) > float(w.get("start") or 0.0)]
+    if starts and ends:
+        start = max(0.0, min(starts))
+        end = min(max(total, 0.1), max(ends))
+        if end > start:
+            return start, end
+    return 0.0, max(0.1, float(total or 0.1))
 
 def _segment_words(body: dict[str, Any]) -> list[dict]:
     """Build pseudo-word timings from real Whisper segment boundaries."""
@@ -518,86 +540,105 @@ def _groq_words(audio_path: Path, config: Config) -> tuple[list[dict], str, str]
     return [], "groq_unavailable", last_error
 
 
-def _project_words(
-    tokens: list[str], timed: list[dict]
-) -> list[dict] | None:
-    """Project real timings onto the exact script tokens, preserving spelling.
+def _clamp_word_timings(words: list[dict], total: float) -> list[dict]:
+    limit = max(0.1, float(total or 0.1))
+    result: list[dict] = []
+    prev = 0.0
+    for item in words:
+        token = str(item.get("word") or "").strip()
+        if not token:
+            continue
+        start = min(max(float(item.get("start") or 0.0), 0.0, prev), limit)
+        end = float(item.get("end") or (start + 0.08))
+        end = min(max(end, start + 0.02), limit)
+        if end <= start:
+            end = min(limit, start + 0.02)
+            if end <= start:
+                start = max(0.0, end - 0.02)
+        result.append({"word": token, "start": round(start, 3), "end": round(end, 3)})
+        prev = result[-1]["end"]
+    return result
 
-    Conjuncts are never split: tokens come from whitespace splitting of the
-    approved Devanagari script. Unmatched tokens borrow timing from their
-    nearest matched neighbours instead of receiving an even slice of the clip.
+
+def _proportional_words(tokens: list[str], start: float, end: float, total: float) -> list[dict]:
+    start = max(0.0, min(float(start), max(0.0, float(total))))
+    end = max(start + 0.1, min(float(end), max(start + 0.1, float(total))))
+    weights = [_token_weight(t) for t in tokens]
+    span = max(0.1, end - start)
+    cursor = start
+    words: list[dict] = []
+    denom = float(sum(weights) or len(tokens) or 1)
+    for token, weight in zip(tokens, weights):
+        nxt = end if token == tokens[-1] else min(end, cursor + span * (weight / denom))
+        words.append({"word": token, "start": round(cursor, 3), "end": round(max(cursor + 0.02, nxt), 3)})
+        cursor = max(cursor + 0.02, nxt)
+    return _clamp_word_timings(words, total)
+
+
+def _project_words(
+    tokens: list[str], timed: list[dict], *, total_duration: float | None = None, min_ratio: float = 0.35
+) -> list[dict] | None:
+    """Project real timings onto exact script tokens, preserving spelling.
+
+    Uses SequenceMatcher anchors and linearly interpolates unmatched gaps between
+    nearest real anchors. Never splits conjuncts (tokens come from script split()).
     """
     pool = [
-        (_norm_word(item.get("word")), float(item.get("start") or 0),
-         float(item.get("end") or 0))
+        (_norm_word(item.get("word")), float(item.get("start") or 0.0), float(item.get("end") or 0.0))
         for item in timed or []
+        if _norm_word(item.get("word"))
     ]
-    pool = [(name, start, end) for name, start, end in pool if name]
-    if not pool:
+    if not pool or not tokens:
+        return None
+
+    norm_tokens = [_norm_word(t) or t.lower() for t in tokens]
+    pool_norm = [p[0] for p in pool]
+    matcher = SequenceMatcher(None, norm_tokens, pool_norm, autojunk=False)
+    anchors: list[tuple[int, int, int]] = []  # token_index, pool_index, size
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            for offset in range(min(i2 - i1, j2 - j1)):
+                anchors.append((i1 + offset, j1 + offset, 1))
+    matched = len(anchors)
+    ratio = matched / max(1, len(tokens))
+    if matched < max(3, math.ceil(len(tokens) * min_ratio)):
         return None
 
     assigned: list[dict | None] = [None] * len(tokens)
-    pointer = 0
-    matched = 0
-    for index, token in enumerate(tokens):
-        name = _norm_word(token)
-        if not name:
-            name = token
-        found = -1
-        for offset in range(-1, 4):
-            candidate = pointer + offset
-            if 0 <= candidate < len(pool) and (
-                name == pool[candidate][0]
-                or name in pool[candidate][0]
-                or pool[candidate][0] in name
-            ):
-                found = candidate
-                break
-        if found >= 0:
-            assigned[index] = {
-                "word": token,
-                "start": round(pool[found][1], 3),
-                "end": round(max(pool[found][1] + 0.02, pool[found][2]), 3),
-            }
-            pointer = found + 1
-            matched += 1
-    if matched < max(1, math.ceil(len(tokens) * 0.8)):
-        return None
+    for ti, pi, _ in anchors:
+        start, end = pool[pi][1], pool[pi][2]
+        assigned[ti] = {"word": tokens[ti], "start": round(start, 3), "end": round(max(start + 0.02, end), 3)}
 
-    for index, value in enumerate(assigned):
-        if value is not None:
+    # Interpolate contiguous unmatched gaps between anchor boundaries.
+    anchor_positions = [-1] + [i for i, v in enumerate(assigned) if v is not None] + [len(assigned)]
+    for left_pos, right_pos in zip(anchor_positions, anchor_positions[1:]):
+        lo, hi = left_pos + 1, right_pos
+        if lo >= hi:
             continue
-        left = next((assigned[i] for i in range(index - 1, -1, -1) if assigned[i]), None)
-        right = next(
-            (assigned[i] for i in range(index + 1, len(assigned)) if assigned[i]), None
-        )
-        if left and right:
-            start = left["end"]
-            end = right["start"]
-            if end <= start:
-                start = left["end"]
-                end = start + 0.08
-        elif left:
-            start = left["end"]
-            end = start + 0.24
-        else:
-            end = right["start"]
-            start = max(0.0, end - 0.24)
-        assigned[index] = {
-            "word": tokens[index],
-            "start": round(start, 3),
-            "end": round(max(start + 0.02, end), 3),
-        }
+        left = assigned[left_pos] if left_pos >= 0 else None
+        right = assigned[right_pos] if right_pos < len(assigned) else None
+        gap_start = float(left["end"]) if left else max(0.0, pool[anchors[0][1]][1] - 0.25)
+        gap_end = float(right["start"]) if right else min(float(total_duration or pool[anchors[-1][1]][2] + 0.4), float(pool[anchors[-1][1]][2]) + 0.4)
+        if gap_end <= gap_start:
+            gap_end = gap_start + 0.06 * (hi - lo)
+        seg = _proportional_words(tokens[lo:hi], gap_start, gap_end, float(total_duration or gap_end))
+        for offset, word in enumerate(seg):
+            assigned[lo + offset] = word
 
-    result: list[dict] = []
-    previous = 0.0
-    for value in assigned:
-        assert value is not None
-        start = max(previous, value["start"])
-        end = max(start + 0.02, value["end"])
-        result.append({"word": value["word"], "start": round(start, 3), "end": round(end, 3)})
-        previous = end
-    return result
+    result = [w for w in assigned if w is not None]
+    if len(result) != len(tokens):
+        return None
+    # Ensure exact script spelling and monotonic order.
+    repaired = []
+    prev = 0.0
+    for token, item in zip(tokens, result):
+        start = max(prev, float(item["start"]))
+        end = max(start + 0.02, float(item["end"]))
+        repaired.append({"word": token, "start": round(start, 3), "end": round(end, 3)})
+        prev = end
+    if total_duration:
+        repaired = _clamp_word_timings(repaired, float(total_duration))
+    return repaired
 
 
 def _has_real_timings(words: list[dict]) -> bool:
@@ -618,36 +659,61 @@ def align_words_v2_detailed(
 ) -> tuple[list[dict], str]:
     """Align word timings to the exact approved Devanagari script.
 
-    Groq Whisper verbose_json is primary. If Whisper returns segments but no
-    word timestamps, interpolate inside real segment boundaries and then project
-    onto the approved script tokens. Edge WordBoundary is fallback only.
+    Never crashes a valid voiceover: uses a 3-tier cascade and records mode.
     """
     tokens = str(script or "").split()
     if not tokens:
         raise RuntimeError("Cannot align an empty script")
 
+    vo_duration = probe_duration(audio_path, config)
     whisper_words, whisper_mode, whisper_error = _groq_words(audio_path, config)
-    words = _project_words(tokens, whisper_words)
-    if words and _has_real_timings(words):
-        log.info("V2 alignment mode=%s words=%s", whisper_mode, len(words))
-        return words, whisper_mode
-    if whisper_words:
-        whisper_error = whisper_error or f"{whisper_mode} returned timings that could not be projected onto script"
-
     edge_words = [item for item in (boundaries or []) if isinstance(item, dict)]
-    edge_error = "no Edge WordBoundary timings captured"
-    if edge_words:
-        projected = _project_words(tokens, edge_words)
-        if projected and _has_real_timings(projected):
-            log.warning("Used Edge WordBoundary timings — Groq Whisper unavailable (%s)", whisper_error)
-            return projected, "edge_wordboundary"
-        edge_error = "Edge WordBoundary timings could not be projected onto script"
-    else:
-        edge_error = "Edge WordBoundary unavailable/empty"
+    log.info(
+        "V2 alignment diagnostics: script_words=%s whisper_words=%s edge_words=%s vo_dur=%.3f script_head=%s whisper_head=%s",
+        len(tokens), len(whisper_words), len(edge_words), vo_duration,
+        [_norm_word(t) for t in tokens[:8]],
+        [_norm_word(w.get('word')) for w in whisper_words[:8]],
+    )
 
-    detail = f"Groq Whisper failed: {whisper_error or 'unknown'}; Edge failed: {edge_error}"
-    log.error("Word alignment unavailable: %s", detail)
-    raise RuntimeError(f"Word alignment unavailable: {detail}")
+    # Tier 1: anchor/interpolate against real Whisper timings.
+    if whisper_words:
+        words = _project_words(tokens, whisper_words, total_duration=vo_duration, min_ratio=0.25)
+        if words and _has_real_timings(words):
+            words = _clamp_word_timings(words, vo_duration or words[-1]["end"])
+            log.info("V2 alignment mode=groq_words_aligned words=%s", len(words))
+            return words, "groq_words_aligned"
+
+    # Tier 2: proportional across real Whisper speech span.
+    if whisper_words and _has_real_timings(whisper_words):
+        span_start, span_end = _speech_span(whisper_words, vo_duration)
+        words = _proportional_words(tokens, span_start, span_end, vo_duration or span_end)
+        if words and _has_real_timings(words):
+            log.warning("V2 alignment mode=groq_span_proportional (whisper anchor match too low: %s)", whisper_error or whisper_mode)
+            return words, "groq_span_proportional"
+
+    # Tier 3a: Edge boundaries projected.
+    if edge_words:
+        projected = _project_words(tokens, edge_words, total_duration=vo_duration, min_ratio=0.25)
+        if projected and _has_real_timings(projected):
+            projected = _clamp_word_timings(projected, vo_duration or projected[-1]["end"])
+            log.warning("V2 alignment mode=edge_words (Groq unavailable/low-match: %s)", whisper_error or whisper_mode)
+            return projected, "edge_words"
+        if _has_real_timings(edge_words):
+            span_start, span_end = _speech_span(edge_words, vo_duration)
+            words = _proportional_words(tokens, span_start, span_end, vo_duration or span_end)
+            log.warning("V2 alignment mode=edge_span_proportional")
+            return words, "edge_span_proportional"
+
+    # Tier 3b: duration proportional fallback (never crash).
+    total = vo_duration
+    if total <= 0:
+        total = max(6.0, len(tokens) * 0.35)
+    words = _proportional_words(tokens, 0.0, total, total)
+    log.warning(
+        "V2 alignment mode=duration_proportional (no usable ASR timings). groq=%s edge_words=%s",
+        whisper_error or whisper_mode, len(edge_words),
+    )
+    return words, "duration_proportional"
 
 
 def align_words_v2(

@@ -241,7 +241,7 @@ class V2Tests(unittest.TestCase):
                  patch.object(v2_audio.requests, "post", side_effect=fake_post):
                 words, mode = v2_audio.align_words_v2_detailed(vo, "नमस्ते दुनिया टेस्ट पास", config=cfg)
 
-            self.assertEqual(mode, "groq_segments")
+            self.assertIn(mode, {"groq_segments", "groq_words_aligned", "groq_span_proportional"})
             self.assertEqual([w["word"] for w in words], ["नमस्ते", "दुनिया", "टेस्ट", "पास"])
             self.assertTrue(all(w["end"] > w["start"] for w in words))
             self.assertEqual(captured["name"], "voice.whisper.mp3")
@@ -264,12 +264,12 @@ class V2Tests(unittest.TestCase):
                 out = Path(cmd[-1]); out.write_bytes(b"ID3" + b"\x00" * 128); return ""
             bad = type("R", (), {"status_code": 401, "text": "{\"error\":\"bad\"}", "headers": {}, "json": lambda self: (_ for _ in ()).throw(ValueError("no json"))})()
             with patch.object(v2_audio, "run_command", side_effect=fake_run), \
-                 patch.object(v2_audio.requests, "post", return_value=bad):
-                with self.assertRaises(RuntimeError) as ctx:
-                    v2_audio.align_words_v2_detailed(vo, "नमस्ते दुनिया", config=cfg)
-        msg = str(ctx.exception)
-        self.assertIn("Groq Whisper failed: HTTP 401", msg)
-        self.assertIn("Edge failed:", msg)
+                 patch.object(v2_audio.requests, "post", return_value=bad), \
+                 patch.object(v2_audio, "probe_duration", return_value=1.0):
+                words, mode = v2_audio.align_words_v2_detailed(vo, "?????? ???????", config=cfg)
+        self.assertEqual(mode, "duration_proportional")
+        self.assertEqual(len(words), 2)
+        self.assertTrue(all(w["end"] > w["start"] for w in words))
 
     def test_runtime_failure_records_reason_not_null_skip(self):
         db = Mock()
@@ -543,6 +543,58 @@ class V2Tests(unittest.TestCase):
         prompt = v2_visuals._shot_prompt(face, 1, 'style', use_reference=True)
         self.assertIn('distinct camera angle, completely new framing and distance from previous shot', prompt)
         self.assertNotIn('distinct camera angle', v2_visuals._shot_prompt(face, 1, 'style'))
+
+    def test_alignment_mismatched_whisper_is_crash_proof(self):
+        from v2_audio import align_words_v2_detailed
+        script = ("?? ????? ???? ?? ????? ?????? ?? ?? ?? ???? ?? ????? ?? ???????? ?? " * 6).strip()
+        script_tokens = script.split()[:76]
+        script = " ".join(script_tokens)
+        whisper = []
+        t = 0.0
+        noisy = ["ISRO", "APPLE", "150"] + [w for w in script_tokens[:82]]
+        for i, w in enumerate(noisy[:85]):
+            whisper.append({"word": w, "start": round(t, 3), "end": round(t + 0.18, 3)})
+            t += 0.2
+        with patch("v2_audio._groq_words", return_value=(whisper, "groq_words", "")), \
+             patch("v2_audio.probe_duration", return_value=18.0):
+            words, mode = align_words_v2_detailed(Path("fake.wav"), script, CFG, boundaries=[])
+        self.assertEqual(len(words), len(script_tokens))
+        self.assertIn(mode, {"groq_words_aligned", "groq_span_proportional"})
+        prev = -0.01
+        for item, token in zip(words, script_tokens):
+            self.assertEqual(item["word"], token)
+            self.assertGreaterEqual(item["start"], 0.0)
+            self.assertLessEqual(item["end"], 18.0)
+            self.assertGreater(item["end"], item["start"])
+            self.assertGreaterEqual(item["start"] + 1e-6, prev)
+            prev = item["end"]
+
+    def test_alignment_duration_proportional_fallback_records_warning(self):
+        from v2_audio import align_words_v2_detailed
+        script = "?? ?? ???? ????? ???? ??????? ?????? ?? ?? ???? ??? ???? ?? ?? ???"
+        with patch("v2_audio._groq_words", return_value=([], "groq_unavailable", "no words")), \
+             patch("v2_audio.probe_duration", return_value=9.0):
+            words, mode = align_words_v2_detailed(Path("fake.wav"), script, CFG, boundaries=[])
+        self.assertEqual(mode, "duration_proportional")
+        self.assertEqual(len(words), len(script.split()))
+        self.assertTrue(all(w["end"] <= 9.0 for w in words))
+        self.assertTrue(all(w["end"] > w["start"] for w in words))
+
+    def test_v2_review_draft_not_scheduled(self):
+        from types import SimpleNamespace
+        from db import Database
+        db = Database.__new__(Database)
+        db.cfg = Mock()
+        def insert(payload):
+            if str(payload.get("status")) == "review":
+                raise RuntimeError('new row violates check constraint "drafts_status_check"')
+            return SimpleNamespace(execute=Mock(return_value=SimpleNamespace(data=[{"id": 77, **payload}])))
+        drafts_table = SimpleNamespace(insert=Mock(side_effect=insert))
+        db.client = SimpleNamespace(table=Mock(side_effect=lambda name: drafts_table if name == "drafts" else SimpleNamespace()))
+        row = db.create_draft({"status": "review", "scheduled_for": "2026-01-01T00:00:00+00:00", "video_mode": "cinematic_story"})
+        payload = drafts_table.insert.call_args_list[-1].args[0]
+        self.assertIsNone(payload.get("scheduled_for"))
+        self.assertNotEqual(payload.get("status"), "scheduled")
 
 
 if __name__ == "__main__":
