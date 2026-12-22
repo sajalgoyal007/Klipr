@@ -81,9 +81,9 @@ def public_youtube_tags(tags: list[Any] | None) -> list[str]:
     return out[:12]
 
 
-def publish_draft(db: Database, draft: dict[str, Any]) -> dict[str, Any]:
+def publish_draft(db: Database, draft: dict[str, Any], *, allow_v2: bool = False) -> dict[str, Any]:
     from api_server import _is_v2_draft, _is_review_only
-    if _is_v2_draft(draft) or _is_review_only(draft):
+    if not allow_v2 and (_is_v2_draft(draft) or _is_review_only(draft)):
         return {"published": False, "reason": "V2 visual review required"}
     settings = db.get_settings()
     # auto_publish can be controlled by DB setting or env.
@@ -104,8 +104,9 @@ def publish_draft(db: Database, draft: dict[str, Any]) -> dict[str, Any]:
     if len(video) < 10_000:
         raise RuntimeError("Video file is empty or truncated.")
     claim = uuid.uuid4().hex
+    statuses = ["scheduled", "approved", "waiting_ok"] + (["review"] if allow_v2 else [])
     claimed = db.client.table("drafts").update({"publication_claim": claim}).eq(
-        "id", draft["id"]).is_("publication_claim", "null").is_("youtube_video_id", "null").in_("status", ["scheduled", "approved", "waiting_ok"]).execute().data
+        "id", draft["id"]).is_("publication_claim", "null").is_("youtube_video_id", "null").in_("status", statuses).execute().data
     if not claimed:
         return {"published": False, "reason": "publication already claimed"}
     description = str(draft.get("description") or "").strip()

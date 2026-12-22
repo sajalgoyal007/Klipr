@@ -304,6 +304,76 @@ class V2Tests(unittest.TestCase):
         publish.assert_not_called()
         self.assertFalse(result["publish"]["published"])
 
+    def _v2_produce_fixture(self, v2_auto_publish, *, qa_ok=True):
+        db = Mock()
+        db.count_drafts_today.return_value = 0
+        db.daily_limit.return_value = 3
+        db.get_idea.return_value = {
+            "id": 1, "status": "queued",
+            "title": "Chandrayaan-3's Shiv Shakti Landing Point",
+        }
+        db.is_posted_topic.return_value = None
+        db.get_settings.return_value = {
+            "mode": "autopilot", "auto_publish": True,
+            "v2_auto_publish": v2_auto_publish,
+        }
+        metadata = {
+            "pipeline": "cinematic_story",
+            "qa_score": 83 if qa_ok else 45,
+            "qa_status": "passed" if qa_ok else "failed",
+            "duration_seconds": 31.917,
+            "video_duration": 31.916667,
+            "vo_duration": 31.910083,
+            "controller_checks": {
+                "audio_ok": True, "captions_ok": True, "visuals_ok": True,
+                "duration_ok": True, "size_ok": True,
+            },
+            "review_required": True,
+        }
+        draft = {"id": 2, "status": "review", "video_mode": "cinematic_story", "metadata": metadata}
+        return db, draft
+
+    def test_v2_review_block_honors_v2_auto_publish_false(self):
+        db, draft = self._v2_produce_fixture(False)
+        with patch("db.Database", return_value=db), patch("producer.Producer") as producer, \
+             patch("uploader.publish_draft") as publish:
+            producer.return_value.run.return_value = draft
+            result = StudioService().produce(1)
+        publish.assert_not_called()
+        self.assertFalse(result["publish"]["published"])
+        self.assertEqual(result["publish"]["reason"], "v2_auto_publish=false (review mode)")
+
+    def test_v2_publish_eligible_only_with_true_and_passed_gates(self):
+        db, draft = self._v2_produce_fixture(True)
+        with patch("db.Database", return_value=db), patch("producer.Producer") as producer, \
+             patch("uploader.publish_draft", return_value={"published": True, "video_id": "abc"}) as publish:
+            producer.return_value.run.return_value = draft
+            result = StudioService().produce(1)
+        publish.assert_called_once_with(db, draft, allow_v2=True)
+        self.assertTrue(result["publish"]["published"])
+        self.assertEqual(result["draft_status"], "posted")
+
+    def test_v2_review_block_stays_when_hard_qa_fails(self):
+        db, draft = self._v2_produce_fixture(True, qa_ok=False)
+        with patch("db.Database", return_value=db), patch("producer.Producer") as producer, \
+             patch("uploader.publish_draft") as publish:
+            producer.return_value.run.return_value = draft
+            result = StudioService().produce(1)
+        publish.assert_not_called()
+        self.assertEqual(result["publish"]["reason"], "v2_hard_qa_not_verified")
+
+    def test_chandrayaan_south_pole_hook_resolves_without_network(self):
+        entry = next(
+            item for item in cloud_scout.load_story_bank()
+            if item["id"] == "chandrayaan-3-shiv-shakti-point"
+        )
+        self.assertEqual(
+            cloud_scout.missing_hook_terms(
+                cloud_scout.hook_terms(entry, entry["title"]), entry["fact_packet"]
+            ),
+            [],
+        )
+
     def test_metadata_survives_old_schema(self):
         metadata = {"pipeline": "cinematic_story", "fact_packet": {"facts": [{"fact_id": "a"}]},
                     "source_urls": ["https://www.isro.gov.in/APPLE.html"], "clip_count": 12}

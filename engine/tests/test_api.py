@@ -43,6 +43,17 @@ class ApiTests(unittest.TestCase):
             start.assert_not_called()
             self.assertEqual(requests.post(self.url+"/publish",json={"draft_id":30},headers=headers,timeout=5).status_code,202)
             start.assert_called_once_with("publish",30)
+    def test_autopilot_secret_optional_and_health_public(self):
+        with patch.dict(os.environ, {"AUTOPILOT_SECRET": "cron-test-token"}), \
+             patch.object(self.server.jobs, "start", return_value={"status": "accepted"}) as start:
+            self.assertEqual(requests.get(self.url+"/health",timeout=5).status_code,200)
+            self.assertEqual(requests.post(self.url+"/autopilot",json={},timeout=5).status_code,401)
+            self.assertEqual(requests.post(self.url+"/autopilot",json={},headers={"Authorization":"Bearer cron-test-token"},timeout=5).status_code,202)
+            start.assert_called_once_with("autopilot",None)
+        with patch.dict(os.environ, {"AUTOPILOT_SECRET": ""}), \
+             patch.object(self.server.jobs, "start", return_value={"status": "accepted"}) as start:
+            self.assertEqual(requests.post(self.url+"/autopilot",json={},timeout=5).status_code,202)
+            start.assert_called_once_with("autopilot",None)
     def test_head_and_root_healthcheck(self):
         root = requests.get(self.url+"/",timeout=5)
         self.assertEqual(root.status_code,200)

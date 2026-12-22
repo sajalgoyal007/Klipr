@@ -337,6 +337,35 @@ def story_score(
     return int(clamp(score, 0, 100))
 
 
+def _curated_bank_idea(row: dict[str, Any]) -> bool:
+    """True only for verified story_bank.json entries with an approved fact packet.
+
+    Curated stories are pre-vetted and carry three sourced facts; their compositional
+    score (e.g. 69/100) must never cause them to be discarded as generic low-quality
+    news/Wikipedia snippets.
+    """
+    if str(row.get("source_type") or "").strip().lower() != "story_bank":
+        return False
+    metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+    packet = metadata.get("fact_packet") if isinstance(metadata.get("fact_packet"), dict) else {}
+    facts = [
+        fact for fact in (packet.get("facts") or [])
+        if isinstance(fact, dict) and str(fact.get("statement") or "").strip()
+    ]
+    if len(facts) < 3 or not str(packet.get("source_url") or metadata.get("source_url") or "").strip():
+        return False
+    from cloud_scout import load_story_bank
+
+    source_id = str(row.get("source_video_id") or "").strip().lower()
+    source_id = re.sub(r"_(?:fresh|new|v2)_\d+$", "", source_id)
+    source_id = re.sub(r"[^a-z0-9]+", "-", source_id).strip("-")
+    bank_ids = {
+        re.sub(r"[^a-z0-9]+", "-", str(entry.get("id") or "").strip().lower()).strip("-")
+        for entry in load_story_bank()
+    }
+    return bool(source_id and source_id in bank_ids)
+
+
 def _record(
     db: Database,
     brain: Brain,
@@ -422,7 +451,7 @@ def _record(
             "status": "skipped",
             "skip_reason": "Duplicate topic",
         }
-    elif score < config.min_story_score:
+    elif score < config.min_story_score and not _curated_bank_idea(payload):
         payload = {
             **payload,
             "status": "skipped",
@@ -888,8 +917,11 @@ def curate_daily_top(
     if len(queued) <= limit:
         return queued
 
-    kept = queued[:limit]
-    dropped = queued[limit:]
+    # Verified curated bank stories stay queued even when they rank below the
+    # daily shortlist; low-score filtering still applies to generic candidates.
+    kept = queued[:limit] + [idea for idea in queued[limit:] if _curated_bank_idea(idea)]
+    kept_ids = {idea["id"] for idea in kept}
+    dropped = [idea for idea in queued if idea["id"] not in kept_ids]
     for idea in dropped:
         score = int(idea.get("story_score") or 0)
         reason = f"Low story score ({score}/100)"

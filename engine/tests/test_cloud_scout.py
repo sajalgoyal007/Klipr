@@ -199,6 +199,63 @@ class CloudScoutTests(unittest.TestCase):
         self.assertIn("150", excerpt)
         self.assertNotIn("industrial sheds", excerpt)
 
+    def _curated_payload(self, source_id="living-root-bridges-meghalaya", score=69):
+        import cloud_scout
+        entry = next(e for e in cloud_scout.load_story_bank() if e["id"] == source_id)
+        return {
+            "title": entry["title"],
+            "source_video_id": source_id,
+            "source_type": "story_bank",
+            "story_score": score,
+            "views": 0,
+            "velocity_multiplier": 0.0,
+            "video_mode": "cinematic_story",
+            "metadata": {"fact_packet": entry["fact_packet"]},
+        }
+
+    def test_curated_story_bank_score_69_not_dropped_by_discovery_floor(self):
+        import cloud_scout
+        db, brain, seen = _db(), _brain(), set()
+        generic = {
+            "title": "Wikipedia: An Obscure Village in Bihar",
+            "source_video_id": "wikipedia:obscure-village",
+            "source_type": "wikipedia",
+            "story_score": 69,
+            "views": 0,
+            "velocity_multiplier": 0.0,
+        }
+        with patch.object(cloud_scout, "is_denied_topic", return_value=False):
+            curated_row = scout._record(
+                db, brain, seen, self._curated_payload(), "mystery",
+                dry_run=True, config=_config(min_story_score=70),
+            )
+            generic_row = scout._record(
+                db, brain, seen, generic, "mystery",
+                dry_run=True, config=_config(min_story_score=70),
+            )
+        self.assertEqual(curated_row["status"], "queued")
+        self.assertEqual(generic_row["status"], "skipped")
+        self.assertEqual(generic_row["skip_reason"], "Low story score (69/100)")
+
+    def test_curated_story_bank_score_69_survives_daily_curation(self):
+        db = _db()
+        curated = {**self._curated_payload(), "id": 901, "status": "queued"}
+        generic_low = {
+            "id": 902, "title": "Wikipedia: An Obscure Village in Bihar",
+            "source_type": "wikipedia", "story_score": 69, "status": "queued",
+        }
+        higher = [
+            {"id": 900 + i, "title": f"News Story Number {i}", "source_type": "news",
+             "story_score": 80 + i, "status": "queued"}
+            for i in range(3, 9)
+        ]
+        db.get_queued_ideas.return_value = higher + [curated, generic_low]
+        kept = scout.curate_daily_top(db, config=_config(daily_top_n=5), dry_run=False)
+        kept_ids = {row["id"] for row in kept}
+        self.assertIn(901, kept_ids)
+        self.assertNotIn(902, kept_ids)
+        db.skip_idea.assert_any_call(902, "Low story score (69/100)")
+
     def test_supporting_facts_drop_browser_chrome(self):
         import cloud_scout
 

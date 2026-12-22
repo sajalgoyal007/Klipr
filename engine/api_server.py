@@ -85,6 +85,56 @@ def _is_review_only(draft: dict[str, Any]) -> bool:
     )
 
 
+def _v2_publish_eligibility(
+    draft: dict[str, Any],
+    idea: dict[str, Any],
+    settings: dict[str, Any],
+    db: Any,
+) -> tuple[bool, str]:
+    """Allow V2 auto-publish only if DB explicitly opted in and all gates pass."""
+    if settings.get("v2_auto_publish") is not True:
+        return False, "v2_auto_publish=false (review mode)"
+    if str(draft.get("status") or "").lower() in {"rejected", "duplicate_topic"}:
+        return False, "v2_draft_rejected"
+    from producer import v2_duration_verified, v2_hard_qa_verified
+
+    metadata = _draft_metadata(draft)
+    if not v2_hard_qa_verified(metadata):
+        return False, "v2_hard_qa_not_verified"
+    if not v2_duration_verified(metadata):
+        return False, "v2_duration_unverified"
+    try:
+        if db.is_posted_topic(idea):
+            return False, "duplicate_topic_already_posted"
+    except Exception as exc:
+        log.warning("V2 post-publish dedup unavailable, holding review: %s", exc)
+        return False, "dedup_unavailable"
+    return True, ""
+
+
+def _autopilot_secrets() -> list[str]:
+    """Explicit secrets that protect POST /autopilot when configured in env."""
+    return [
+        value.strip()
+        for value in (
+            os.getenv("AUTOPILOT_SECRET"),
+            os.getenv("CRON_SECRET"),
+            os.getenv("PUBLISH_SECRET"),
+            os.getenv("KLIPR_API_SECRET"),
+            os.getenv("API_SECRET"),
+        )
+        if isinstance(value, str) and value.strip()
+    ]
+
+
+def _autopilot_authorized(auth_header: str) -> bool:
+    secrets = _autopilot_secrets()
+    if not secrets:
+        return True
+    supplied = str(auth_header or "")
+    return any(hmac.compare_digest(supplied, f"Bearer {secret}") for secret in secrets)
+
+
 class StudioService:
     def recover_startup(self) -> None:
         from db import Database
@@ -174,19 +224,27 @@ class StudioService:
             "draft_status": draft.get("status"), "mp4_path": draft.get("mp4_path"),
             "video_url": draft.get("video_url"), "title": draft.get("title"),
         }
+        publish_eligible = False
         if _is_v2_draft(draft) or _is_review_only(draft):
             result["metadata"] = draft.get("metadata") or {}
-            result["publish"] = {"published": False, "reason": _V2_REVIEW_BLOCK}
-            return result
+            publish_eligible, v2_reason = _v2_publish_eligibility(
+                draft, idea, db.get_settings(), db
+            )
+            if not publish_eligible:
+                result["publish"] = {"published": False, "reason": v2_reason}
+                return result
         # Optional auto-publish when enabled by DB setting or env.
         try:
             settings = db.get_settings()
             from config import CFG
             auto_publish = settings.get("mode") == "autopilot" and settings.get("auto_publish", CFG.autopilot_auto_publish) is True
-            if auto_publish and draft.get("status") in {"waiting_ok", "approved", "scheduled"}:
+            can_publish = draft.get("status") in {"waiting_ok", "approved", "scheduled"} or (
+                publish_eligible and draft.get("status") == "review"
+            )
+            if auto_publish and can_publish:
                 from uploader import publish_draft
                 progress("publishing")
-                result["publish"] = publish_draft(db, draft)
+                result["publish"] = publish_draft(db, draft, allow_v2=publish_eligible)
                 if result["publish"].get("published"):
                     result["draft_status"] = "posted"
         except Exception as exc:
@@ -336,6 +394,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             supplied = self.headers.get("Authorization", "")
             if not secret or not hmac.compare_digest(supplied, f"Bearer {secret}"):
                 return self._reply(401, {"error": "Unauthorized"})
+        if path == "/autopilot" and not _autopilot_authorized(self.headers.get("Authorization", "")):
+            return self._reply(401, {"error": "Unauthorized"})
         try:
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 <= size <= 16384:

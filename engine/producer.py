@@ -308,6 +308,45 @@ def _v2_metadata(
     }
 
 
+V2_HARD_QA_MIN_SCORE = 80
+V2_MIN_DURATION_SECONDS = 12
+V2_MAX_DURATION_SECONDS = 58
+_V2_CONTROLLER_CHECKS = (
+    "audio_ok", "captions_ok", "visuals_ok", "duration_ok", "size_ok",
+)
+
+
+def v2_hard_qa_verified(metadata: dict[str, Any]) -> bool:
+    """Confirm the recorded strict V2 QA + controller verdict on a stored draft."""
+    metadata = metadata if isinstance(metadata, dict) else {}
+    checks = metadata.get("controller_checks")
+    checks = checks if isinstance(checks, dict) else {}
+    return (
+        int(metadata.get("qa_score") or 0) >= V2_HARD_QA_MIN_SCORE
+        and str(metadata.get("qa_status") or "").lower() == "passed"
+        and metadata.get("has_unsupported_number_or_fact") is not True
+        and all(checks.get(key) is True for key in _V2_CONTROLLER_CHECKS)
+    )
+
+
+def v2_duration_verified(metadata: dict[str, Any]) -> bool:
+    """Confirm rendered duration is in Short range and covers the full voiceover."""
+    metadata = metadata if isinstance(metadata, dict) else {}
+    try:
+        duration = float(metadata.get("duration_seconds") or 0)
+        vo_duration = metadata.get("vo_duration")
+        video_duration = metadata.get("video_duration")
+        if not V2_MIN_DURATION_SECONDS <= duration <= V2_MAX_DURATION_SECONDS:
+            return False
+        if vo_duration is not None and duration + 0.05 < float(vo_duration):
+            return False
+        if video_duration is not None and abs(float(video_duration) - duration) > 1.0:
+            return False
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 def _v2_controller_quality(qa: dict[str, Any]) -> dict[str, Any]:
     """Translate the strict V2 QA verdict into the controller's quality shape."""
     breakdown = qa.get("breakdown") if isinstance(qa.get("breakdown"), dict) else {}
