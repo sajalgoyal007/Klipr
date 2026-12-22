@@ -781,6 +781,78 @@ class V2Tests(unittest.TestCase):
             self.assertTrue(saved.startswith(name))
             self.assertIn(v2_visuals._DIVERSITY, saved)
 
+    def test_flux_prompts_for_unrelated_space_story_have_zero_apple_leak(self):
+        import v2_visuals
+        forbidden = ("bullock", "cart", "1980s", "gold-foil", "gold foil", "drum satellite", "APPLE")
+        shots = [
+            {
+                "topic": "Aditya-L1 Parked at a Space Balance Point",
+                "story_kind": "documented",
+                "visual_prompt": "Aditya-L1 spacecraft with solar panels near the Sun-Earth L1 point, ISRO mission control",
+                "text": "आदित्य-एलवन सूरज के पास L1 बिंदु पर स्थिर है",
+            },
+            {
+                "topic": "Aditya-L1 Parked at a Space Balance Point",
+                "story_kind": "documented",
+                "visual_prompt": "scientists monitoring solar magnetic field data at ISRO control room",
+            },
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            name, bible = v2_visuals._style_bible(shots, Path(td))
+            self.assertTrue(name)
+            prompts = [bible]
+            prompts.extend(
+                v2_visuals._shot_prompt(shot, idx, bible, use_reference=False)
+                for idx, shot in enumerate(shots)
+            )
+            for prompt in prompts:
+                low = prompt.lower()
+                for term in forbidden:
+                    self.assertNotIn(term.lower(), low, f"APPLE leak {term!r} in FLUX prompt")
+            self.assertIn("THIS story's fact_packet", bible)
+            self.assertIn("never invent props, vehicles, or hardware from other stories", bible)
+
+        # Shared writer / QA / repair prompts must not prime unrelated stories with APPLE props.
+        shared_prompts = [
+            llm.V2_WRITER_SYSTEM_PROMPT,
+            llm.V2_QA_SYSTEM_PROMPT,
+            llm._V2_WORD_REPAIR_SYSTEM_PROMPT,
+            llm._V2_QA_REPAIR_SYSTEM_PROMPT,
+        ]
+        for prompt in shared_prompts:
+            low = prompt.lower()
+            for term in forbidden:
+                self.assertNotIn(term.lower(), low, f"APPLE leak {term!r} in shared prompt")
+
+        # Story-conditional guidance stays dormant for a modern Aditya-L1 packet
+        # (even when it mentions the Sun's magnetic field).
+        packet = {
+            "topic": "Aditya-L1 Parked at a Space Balance Point",
+            "claims": [{"fact_id": "c1", "statement": "Aditya-L1 studies the Sun's magnetic field from L1."}],
+            "allowed_quantities": ["2", "2023"],
+        }
+        fact_text = llm._v2_fact_text(packet)
+        for term in forbidden:
+            self.assertNotIn(term.lower(), fact_text.lower())
+        self.assertNotIn("MAGNETIC-SETTING RULE", fact_text)
+        self.assertNotIn("WOODEN-CART RULE", fact_text)
+        self.assertNotIn("150 QUANTITY RULE", fact_text)
+
+        # Deterministic checks stay dormant on an unrelated story too.
+        unrelated = {
+            "script": "आदित्य एलवन अब सूरज के पास टिका है " * 4,
+            "scenes": [
+                {"text": "आदित्य एलवन अब सूरज के पास टिका है",
+                 "claim_ids": ["c1"], "visual_prompt": "spacecraft at L1", "motion": "punch_in", "sfx_cue": "boom"}
+                for _ in range(6)
+            ],
+        }
+        unrelated["script"] = " ".join(s["text"] for s in unrelated["scenes"])
+        joined_failures = " | ".join(llm.v2_hard_failures(unrelated, packet))
+        self.assertNotIn("non-magnetic", joined_failures)
+        self.assertNotIn("डेढ़ सौ", joined_failures)
+        self.assertNotIn("एक सौ पचास", joined_failures)
+
 
 if __name__ == "__main__":
     unittest.main()

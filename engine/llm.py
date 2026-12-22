@@ -3558,12 +3558,11 @@ NON-NEGOTIABLE STORY RULES:
 - BANNED stiff/newsreader/cliché phrases (never use): "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया", "हवाई जहाज जैसी तकनीक", "उपग्रह", "परीक्षण", "अनूठा". Use simple बोलचाल words instead (सैटेलाइट, टेस्ट, अलग/अजीब).
 - Never repeat the same phrase, sentence, or inflected form of a descriptive word (such as अनोखा / अनोखे) in adjacent lines/scenes. Each line must add a new fact, action, or consequence.
 - Every factual beat must cite approved claim IDs from the supplied fact packet in that scene's "claim_ids" field. Use only those IDs. Faithful spoken Hindi paraphrases of an approved claim are allowed when they preserve exact factual meaning; inventing new mechanisms, entities, quantities or causal claims is not.
-- For "non-magnetic setting", explain plainly and accurately: the place/area had no magnetic effect (जहाँ चुंबकीय असर न हो / चुंबकीय असर से दूर). Never call the equipment/device "non-magnetic" (गलत: "बिना चुंबकीय असर वाले उपकरण"). If a wooden bullock cart is used, make the reason clear: लकड़ी की गाड़ी से आसपास चुंबकीय असर/धातु की दिक्कत नहीं आई.
-- When quantity 150 is allowed, write it as spoken Hindi "डेढ़ सौ" (not "एक सौ पचास" / "150 रुपये" wording unless packet requires exact form). Never invent any number.
+- Match the exact historical era, setting, and hardware described in THIS story's fact_packet — never invent props, vehicles, or devices from other stories.
 - ZERO invented numbers, percentages, multipliers, dates or quotes. Only quantities from the fact packet's allowed_quantities may appear, in digits or Hindi words. Never attribute a quote that is not in the fact packet.
-- One filmable illustration prompt per shot in "visual_prompt": real people, real places, real light, one clear action. No charts, no graphs, no dashboards, no UI, no text, no cards, no logos, no watermarks, no captions, no infographics.
-- VISUAL ANATOMY/SETTING: Complete visible human heads, faces, and natural proportions; medium/wide shots showing full head-to-shoulders clearance; NO cropped heads, NO headless figures, NO deformed hands. Authentic 1980s Indian setting and wardrobe when period-appropriate; NO foreign currency, NO US dollar bills, NO baseball caps, NO modern LED gadgets unless story demands.
-- MONEY/COST VISUAL RULE: when money/cost is mentioned in narration, DO NOT describe a close-up of hands exchanging currency notes. Show the actual subject/cart/wooden platform, the object being rented/bought, or people reacting instead (prevents fake foreign bills).
+- One filmable illustration prompt per shot in "visual_prompt": real people, real places, real light, one clear action matching THIS story's exact era, setting, and hardware. No charts, no graphs, no dashboards, no UI, no text, no cards, no logos, no watermarks, no captions, no infographics.
+- VISUAL ANATOMY/SETTING: Complete visible human heads, faces, and natural proportions; medium/wide shots showing full head-to-shoulders clearance; NO cropped heads, NO headless figures, NO deformed hands. Match the exact historical era, setting, and wardrobe in THIS story's fact_packet; NO foreign currency, NO US dollar bills, NO baseball caps, NO modern LED gadgets unless THIS story demands them.
+- MONEY/COST VISUAL RULE: when money/cost is mentioned in narration, DO NOT describe a close-up of hands exchanging currency notes. Show the actual subject, the object being rented/bought, or people reacting instead (prevents fake foreign bills).
 
 Return STRICT JSON with exactly this shape:
 {
@@ -3611,7 +3610,69 @@ Return STRICT JSON:
 
 A perfect review totals 100. Be conservative: 25/25 grounding is reserved for a script with zero unsupported quantities and zero uncited factual beats.
 Set has_unsupported_number_or_fact=true if any number/date/percentage/multiplier/rupee amount/quoted fact appears without exact support in fact_packet.allowed_quantities or approved claims.
-Style rules: penalize stiff/cliché phrases like "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया", "हवाई जहाज जैसी तकनीक", "उपग्रह", "परीक्षण", "अनूठा". Do not penalize faithful conversational Hindi paraphrases that preserve the exact factual meaning of a cited claim ID. But do flag inaccurate paraphrases that change meaning (for example, "non-magnetic setting" must NOT become "धातु मुक्त/धातु-मुक्त" and must NOT be written as "बिना चुंबकीय असर वाले उपकरण"; accurate bolchal wording is "जहाँ चुंबकीय असर न हो" / "चुंबकीय असर से दूर", and wooden cart reason should be plain: लकड़ी की गाड़ी से चुंबकीय असर/धातु की दिक्कत नहीं आई). Flag repeated same phrase in adjacent lines, new entities, mechanisms, quantities, dates or causal claims. Reward natural spoken words like "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला" when context fits. If 150 is an allowed quantity, prefer spoken "डेढ़ सौ" over "एक सौ पचास". If the fact packet includes a surprising concrete allowed quantity/cost and the script misses that punchline, mark payoff weak/repairable."""
+Style rules: penalize stiff/cliché phrases like "अंतरिक्ष के इस आधुनिक युग में", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया". Do not penalize faithful conversational Hindi paraphrases that preserve the exact factual meaning of a cited claim ID. Flag inaccurate paraphrases that change the meaning of an approved claim, repeated same phrase in adjacent lines, new entities, mechanisms, quantities, dates or causal claims. Visual prompts must match ONLY the exact era, setting, and hardware in THIS story's fact_packet — flag invented props or vehicles from other stories. Reward natural spoken words like "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला" when context fits. If the fact packet includes a surprising concrete allowed quantity/cost and the script misses that punchline, mark payoff weak/repairable."""
+
+
+_V2_MAGNETIC_PACKET_TERMS = re.compile(
+    r"non[\s\-]*magnetic|गैर\s*-?\s*चुंबकीय|बिना\s+चुंबकीय|चुंबकीय\s+असर|चुम्बकीय\s+असर",
+    re.I,
+)
+_V2_CART_PACKET_TERMS = re.compile(
+    r"wooden\s+(?:bullock\s+)?cart|bullock[\s\-]*cart|बैलगाड़ी|बैलगाडी|लकड़ी\s+की\s+गाड़ी|काष्ठ\s+गाड़ी",
+    re.I,
+)
+
+
+def _v2_packet_text(fact_packet: dict[str, Any] | None) -> str:
+    """Flatten claim/fact text from a fact packet for story-conditional rules."""
+    if not isinstance(fact_packet, dict):
+        return ""
+    parts: list[str] = []
+
+    def add(value: Any) -> None:
+        if isinstance(value, str):
+            parts.append(value)
+        elif isinstance(value, (int, float)):
+            parts.append(str(value))
+        elif isinstance(value, dict):
+            for key in ("text", "claim", "statement", "topic", "title", "summary", "name"):
+                if key in value:
+                    add(value.get(key))
+        elif isinstance(value, (list, tuple, set)):
+            for item in value:
+                add(item)
+
+    for key in ("claims", "approved_claims", "facts", "topic", "hook_terms", "allowed_quantities"):
+        add(fact_packet.get(key))
+    return " ".join(parts)
+
+
+def _v2_story_mentions_magnetic_setting(fact_packet: dict[str, Any] | None) -> bool:
+    """True only when THIS story's fact packet actually concerns a magnetic test."""
+    return bool(_V2_MAGNETIC_PACKET_TERMS.search(_v2_packet_text(fact_packet)))
+
+
+def _v2_story_mentions_cart(fact_packet: dict[str, Any] | None) -> bool:
+    """True only when THIS story's fact packet actually involves a wooden cart."""
+    return bool(_V2_CART_PACKET_TERMS.search(_v2_packet_text(fact_packet)))
+
+
+def _v2_story_allows_150(fact_packet: dict[str, Any] | None) -> bool:
+    """True only when 150 is an explicitly allowed quantity in THIS story."""
+    if not isinstance(fact_packet, dict):
+        return False
+    values = list(fact_packet.get("allowed_quantities") or [])
+    for fact in fact_packet.get("facts") or []:
+        if isinstance(fact, dict):
+            values.extend(fact.get("allowed_quantities") or [])
+    for value in values:
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)) and value == 150:
+            return True
+        if isinstance(value, str) and value.strip() == "150":
+            return True
+    return False
 
 
 def _v2_fact_text(fact_packet: dict[str, Any]) -> str:
@@ -3645,6 +3706,21 @@ def _v2_fact_text(fact_packet: dict[str, Any]) -> str:
         allowed = ", ".join(str(q) for q in quantities[:40])
     else:
         allowed = str(quantities)[:300]
+    conditional_rules = ""
+    if _v2_story_mentions_magnetic_setting(fact_packet):
+        conditional_rules += (
+            "\nTHIS STORY'S MAGNETIC-SETTING RULE: describe the place/area plainly (जहाँ चुंबकीय असर न हो / चुंबकीय असर से दूर), "
+            "never call the equipment/device non-magnetic (not 'बिना चुंबकीय असर वाले उपकरण')."
+        )
+    if _v2_story_mentions_cart(fact_packet):
+        conditional_rules += (
+            "\nTHIS STORY'S WOODEN-CART RULE: if the approved claims use a wooden cart, explain the reason plainly: "
+            "लकड़ी की गाड़ी से चुंबकीय असर/धातु की दिक्कत नहीं आई।"
+        )
+    if _v2_story_allows_150(fact_packet):
+        conditional_rules += (
+            "\nTHIS STORY'S 150 QUANTITY RULE: write 150 in spoken Hindi as 'डेढ़ सौ' (avoid 'एक सौ पचास')."
+        )
     return (
         f"STORY KIND: {fact_packet.get('kind', 'documented')}. If folklore, explicitly say लोककथा or कहानी में; never present it as documented history.\nAPPROVED CLAIM IDS AND TEXT:\n"
         + ("\n".join(lines) if lines else "(none)")
@@ -3652,6 +3728,7 @@ def _v2_fact_text(fact_packet: dict[str, Any]) -> str:
         + (allowed or "(none)")
         + "\nMonths may be written in English or Hindi (जनवरी…दिसंबर), but only when that month is present in the approved claims above."
         + "\nIMPORTANT: If allowed quantities is (none), do not write any number, date, year, month, percent, multiplier, or rupee amount at all — even if facts mention them."
+        + conditional_rules
     )
 
 
@@ -3671,7 +3748,7 @@ def _v2_writer_prompt(
         f"Niche: {niche}\n"
         f"Transcript: {truncate(str(idea.get('transcript') or idea.get('summary') or '(none)'), 2600)}\n\n"
         f"{_v2_fact_text(fact_packet)}\n\n"
-        f"WINNING HOOK PATTERNS (study, do not copy):\n{hooks}\n\n"
+        f"WINNING HOOK PATTERNS (study cadence only; never copy props, vehicles, hardware, or facts from other stories):\n{hooks}\n\n"
         f"AVOID THESE ANGLES:\n{avoid}\n\n"
         "WORD BUDGET: 68–88 Devanagari words total (30–40s), 6 shots × 11–15 words, 6–12 words per punchy line. "
         "Use spoken bolchal Hindi, avoid banned newsreader phrases, and end with a concrete surprise/payoff using only an allowed quantity from the fact packet. "
@@ -4025,7 +4102,7 @@ def _v2_has_unsupported_number_or_fact(script: str, fact_packet: dict[str, Any])
                     continue
             reasons.append(f"unsupported {label} {match.group(0).strip()}")
 
-    # Allow Hindi number words when they form an allowed quantity (e.g. "डेढ़ सौ" for 150).
+    # Allow Hindi number words only when they form an allowed quantity in THIS story's fact_packet.
     safe_number_spans: list[tuple[int, int]] = []
     number_words = tuple(sorted(set(_V2_HINDI_NUMBER_WORDS) | set(_V2_NUM_WORDS) | set(_V2_NUM_SCALES), key=len, reverse=True))
     number_seq_re = re.compile(
@@ -4360,14 +4437,13 @@ def v2_hard_failures(package: dict[str, Any], fact_packet: dict[str, Any]) -> li
         if pattern.search(full_text):
             fail(f"banned newsreader pattern {pattern.pattern!r}")
 
-    for pattern in _V2_NON_MAGNETIC_EQUIPMENT_PATTERNS:
-        if pattern.search(full_text):
-            fail("non-magnetic setting miswritten as non-magnetic equipment")
+    if _v2_story_mentions_magnetic_setting(fact_packet):
+        for pattern in _V2_NON_MAGNETIC_EQUIPMENT_PATTERNS:
+            if pattern.search(full_text):
+                fail("non-magnetic setting miswritten as non-magnetic equipment")
 
-    allowed_quantities = fact_packet.get("allowed_quantities") if isinstance(fact_packet, dict) else None
-    if isinstance(allowed_quantities, list) and 150 in [q for q in allowed_quantities if isinstance(q, (int, float)) and not isinstance(q, bool)]:
-        if "एक सौ पचास" in full_text:
-            fail("use spoken 'डेढ़ सौ' when 150 is allowed (avoid 'एक सौ पचास')")
+    if _v2_story_allows_150(fact_packet) and "एक सौ पचास" in full_text:
+        fail("use spoken 'डेढ़ सौ' when 150 is allowed (avoid 'एक सौ पचास')")
 
     # Adjacent-line repetition: same normalized line or long shared phrase.
     norm_lines = [re.sub(r"[^\w\s]", " ", t, flags=re.UNICODE).strip() for t in scene_texts if t.strip()]
@@ -4420,18 +4496,17 @@ def _v2_script_word_count(package: dict[str, Any]) -> int:
 _V2_WORD_REPAIR_SYSTEM_PROMPT = """You are a Hindi copy editor for Klipr.
 Return STRICT JSON only: {"texts":["...","...","...","...","...","..."]}.
 Rewrite the six supplied Devanagari Hindi scene texts so the total is 68–84 Devanagari words (target ~78, 11–14 per shot, safety margin inside 66-90). Keep the same story order, the same facts, every supported month/date/year and the opening contradiction.
-Do NOT introduce any new number, rupee amount, date, or Hindi number word (such as सौ / डेढ़ सौ) that is not listed in allowed_quantities. Trim/replace phrasing instead of expanding.
-Each text must be pure spoken bolchal Hindi only: short punchy lines, no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Avoid newsreader/cliché phrases; keep the ending as a concrete payoff. Never repeat the same phrase in adjacent lines. If 150 is allowed, write "डेढ़ सौ" (not "एक सौ पचास"). For non-magnetic setting, describe the place/area (जहाँ चुंबकीय असर न हो) not the equipment, and explain wooden cart plainly."""
+Do NOT introduce any new number, rupee amount, date, or Hindi number word that is not listed in allowed_quantities. Trim/replace phrasing instead of expanding.
+Each text must be pure spoken bolchal Hindi only: short punchy lines, no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Avoid newsreader/cliché phrases; keep the ending as a concrete payoff. Never repeat the same phrase in adjacent lines. Follow any story-specific rules supplied in the fact packet section only when they apply to THIS story."""
 
 
 _V2_QA_REPAIR_SYSTEM_PROMPT = """You are a Hindi script editor for Klipr.
 Return STRICT JSON only: {"texts":["...","...","...","...","...","..."]}.
 Rewrite ONLY the six supplied Devanagari Hindi scene texts. Fix ONLY the flagged issues; preserve all passing lines and claim citations. Keep the same story order, the same approved facts, every supported month/date/year and the same visual beats. Fix broken gender agreement, weak hooks, unsupported claims, newsreader/textbook Hindi, repetition, and flat chronological endings.
-Do NOT introduce any new number, rupee amount, date, or Hindi number word (such as सौ / डेढ़ सौ) that is not listed in allowed_quantities. Trim/replace phrasing instead of expanding — keep total spoken Devanagari words between 68 and 84 (safety margin inside 66-90).
+Do NOT introduce any new number, rupee amount, date, or Hindi number word that is not listed in allowed_quantities. Trim/replace phrasing instead of expanding — keep total spoken Devanagari words between 68 and 84 (safety margin inside 66-90).
 Use punchy 6–12 word lines where natural. Prefer spoken words like "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला" when context fits.
-For non-magnetic, use accurate bolchal Hindi like "जहाँ चुंबकीय असर न हो" / "चुंबकीय असर से दूर" (do NOT use "धातु मुक्त"). Never write equipment as non-magnetic; explain the place/area and wooden cart reason plainly.
-BANNED: "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया", "हवाई जहाज जैसी तकनीक", "उपग्रह", "परीक्षण", "अनूठा".
-If 150 is allowed, use "डेढ़ सौ" not "एक सौ पचास". Never repeat the same phrase in adjacent lines.
+BANNED: "अंतरिक्ष के इस आधुनिक युग में", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया".
+Follow any story-specific rules supplied in the fact packet section only when they apply to THIS story. Never repeat the same phrase in adjacent lines.
 Each text must be pure spoken Hindi only: no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Never open with "क्या आप जानते हैं", "क्या आपने कभी सोचा है" or "दोस्तों". End with a concrete surprise/payoff using only an allowed quantity from the fact packet (never invent)."""
 
 
@@ -4455,7 +4530,7 @@ def _v2_repair_texts(
         )
         + "\n\n"
         + _v2_fact_text(fact_packet or package.get("fact_packet") or {})
-        + "\n\nReturn only the corrected six texts as JSON. Total 68-84 words (target ~78, safety margin inside 66-90). Preserve every supported date/month/year and allowed quantity exactly; introduce no new number, month, date, year, entity, mechanism or causal claim. Do NOT introduce any new number, rupee amount, date, or Hindi number word (such as सौ / डेढ़ सौ) that is not listed in allowed_quantities. Trim/replace phrasing instead of expanding. End with a concrete payoff using only an allowed quantity from the fact packet."
+        + "\n\nReturn only the corrected six texts as JSON. Total 68-84 words (target ~78, safety margin inside 66-90). Preserve every supported date/month/year and allowed quantity exactly; introduce no new number, month, date, year, entity, mechanism or causal claim. Do NOT introduce any new number, rupee amount, date, or Hindi number word that is not listed in allowed_quantities. Trim/replace phrasing instead of expanding. End with a concrete payoff using only an allowed quantity from the fact packet."
     )
     data: dict[str, Any] | None = None
     if _clean_value(getattr(config, "gemini_api_key", "")):
@@ -4512,7 +4587,7 @@ def _v2_repair_word_count(
         + _v2_fact_text(fp)
         + "\n\nEach returned text must be EXACTLY 13 Devanagari words (total 78). "
         "Keep the meaning and claim IDs unchanged. Return only the JSON object. "
-        "Do NOT introduce any new number, rupee amount, date, or Hindi number word (such as सौ / डेढ़ सौ) that is not listed in allowed_quantities. "
+        "Do NOT introduce any new number, rupee amount, date, or Hindi number word that is not listed in allowed_quantities. "
         "Trim/replace phrasing instead of expanding — keep total spoken Devanagari words between 68 and 84 (safety margin inside 66-90)."
     )
     if feedback:

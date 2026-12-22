@@ -58,8 +58,9 @@ _ANATOMY = (
     "full head-to-shoulders clearance; NO cropped heads, NO headless figures, NO deformed hands"
 )
 _REGIONAL = (
-    "Authentic 1980s Indian setting and wardrobe for 1980s stories; otherwise use the story's actual era. NO foreign currency, NO US dollar bills, "
-    "NO baseball caps, NO modern LED gadgets unless story demands"
+    "Match the exact historical era, setting, and wardrobe described in THIS story's fact_packet; "
+    "never invent props, vehicles, or hardware from other stories. NO foreign currency, NO US dollar bills, "
+    "NO baseball caps, NO modern LED gadgets unless THIS story demands them"
 )
 _DIVERSITY = (
     "distinct varied human faces, ages, and shirt colors (no clone crowds); "
@@ -67,14 +68,14 @@ _DIVERSITY = (
 )
 _HOOK_FRAME0 = (
     "Frame 0 hook: show the story's core contradiction subject immediately and "
-    "literally in the first shot. If narration mentions a satellite on a bullock "
-    "cart, the satellite MUST be visibly sitting on the wooden cart at frame 0. "
-    "Never show an empty cart, empty room or unrelated scenery."
+    "literally in the first shot, matching the exact era, setting, and hardware "
+    "described in THIS story's fact_packet. Never show an empty room or unrelated "
+    "scenery; never invent props or vehicles from other stories."
 )
 _HARDWARE = (
-    "Historical hardware must be literal and period-accurate: cylindrical "
-    "gold-foil drum satellite with wraparound solar panels, NOT a modern TV dish "
-    "or wire cage."
+    "Every object, vehicle, and piece of hardware must be literal and faithful to "
+    "the exact historical era, setting, and hardware described in THIS story's "
+    "fact_packet — never substitute props, vehicles, or devices from other stories."
 )
 
 _STYLE_MYSTERY = (
@@ -358,7 +359,7 @@ def _should_use_reference(shot: dict, index: int) -> bool:
     if not text:
         return False
     wants_face = any(k in text for k in ("same protagonist", "same character", "same face", "same person")) and any(k in text for k in ("face", "portrait"))
-    is_wide_object = any(k in text for k in ("wide shot", "wide angle", "establishing", "landscape", "object", "cart", "satellite", "vehicle", "room", "empty", "environment", "hands exchanging", "currency", "money"))
+    is_wide_object = any(k in text for k in ("wide shot", "wide angle", "establishing", "landscape", "object", "satellite", "vehicle", "room", "empty", "environment", "hands exchanging", "currency", "money"))
     return wants_face and not is_wide_object
 
 
