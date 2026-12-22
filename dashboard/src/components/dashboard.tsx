@@ -1,29 +1,41 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
+import { Command } from "cmdk";
 import {
   Activity,
   AlertTriangle,
-  ArrowUpRight,
   Clapperboard,
-  Clock3,
-  ListChecks,
-  Radar,
+  Command as CommandIcon,
+  Eye,
+  Film,
+  Layers3,
+  Radio,
   RefreshCw,
-  Settings2,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  Zap,
 } from "lucide-react";
 import { DraftsStudio } from "@/components/drafts-studio";
 import { ViralRadar } from "@/components/viral-radar";
 import { BrainController } from "@/components/brain-controller";
 import { AutopilotGrid } from "@/components/autopilot-grid";
 import { Connections } from "@/components/connections";
+import {
+  AmbientCanvas,
+  CountUp,
+  ProgressRing,
+  ShimmerButton,
+} from "@/components/cinema";
 import { Toast, Toggle, type ToastKind } from "@/components/ui";
 import { apiFetch } from "@/lib/http";
-import { cn } from "@/lib/utils";
+import { cn, truncate } from "@/lib/utils";
+import { latestMemory, parseLogTelemetry } from "@/lib/cinema-data";
 import type { Draft, Snapshot, VideoMode, ViralIdea } from "@/lib/types";
 
-type Tab = "library" | "queue" | "logs" | "settings";
+type Tab = "screening" | "storyDeck" | "pipeline" | "studio";
 
 interface DraftActionResponse {
   draft: Draft;
@@ -58,51 +70,171 @@ const ACTION_MESSAGES: Record<string, string> = {
   restore: "Draft restored to the studio.",
 };
 
-function useCountUp(value: number, duration = 700) {
-  const [display, setDisplay] = useState(0);
-  const fromRef = useRef(0);
-  useEffect(() => {
-    const start = performance.now();
-    const from = fromRef.current;
-    const delta = value - from;
-    if (delta === 0) return;
-    let raf = 0;
-    const tick = (now: number) => {
-      const t = Math.min(1, (now - start) / duration);
-      const eased = 1 - Math.pow(1 - t, 3);
-      const next = Math.round(from + delta * eased);
-      setDisplay(next);
-      if (t < 1) raf = requestAnimationFrame(tick);
-      else fromRef.current = value;
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [value, duration]);
-  return display;
+const TABS: Array<{ id: Tab; label: string; icon: typeof Clapperboard }> = [
+  { id: "screening", label: "Screening", icon: Clapperboard },
+  { id: "storyDeck", label: "Story Deck", icon: Layers3 },
+  { id: "pipeline", label: "Pipeline", icon: Radio },
+  { id: "studio", label: "Studio", icon: SlidersHorizontal },
+];
+
+function istDateKey(iso: string): string {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date(iso));
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "00";
+  return `${get("year")}-${get("month")}-${get("day")}`;
 }
 
-function MetricPill({ label, value }: { label: string; value: number | string }) {
-  const numeric = typeof value === "number";
-  const animated = useCountUp(numeric ? value : 0);
+function ApertureMark() {
   return (
-    <div className="flex items-baseline gap-2 px-3 py-2">
-      <span className="text-[18px] font-semibold tracking-tight text-white tabular-nums">
-        {numeric ? animated.toLocaleString("en-US") : value}
+    <span className="relative grid h-8 w-8 shrink-0 place-items-center rounded-full border border-white/[0.14] bg-white/[0.04] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]">
+      <svg viewBox="0 0 24 24" className="h-4 w-4 text-amber-200" fill="none" stroke="currentColor" strokeWidth="1.6">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 3l4.5 7.8M20.8 8.2l-8.8 0M16.5 19.8L12 12M3.2 15.8l8.8 0M7.5 4.2L12 12" />
+        <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none" />
+      </svg>
+    </span>
+  );
+}
+
+function PulsePill({ label, children, accent }: { label: string; children: React.ReactNode; accent?: string }) {
+  return (
+    <div className="glass-pill flex shrink-0 items-center gap-2.5 rounded-full px-3.5 py-2">
+      <span className={cn("h-1.5 w-1.5 rounded-full", accent ?? "bg-solar/80 shadow-[0_0_8px_rgba(245,158,11,0.7)]")} />
+      <span className="flex items-baseline gap-1.5">
+        <span className="text-[14px] font-semibold tracking-tight text-white tabular-nums">{children}</span>
+        <span className="font-mono text-[9px] uppercase tracking-[0.14em] text-white/40">{label}</span>
       </span>
-      <span className="text-[11px] text-white/40">{label}</span>
     </div>
+  );
+}
+
+function CommandPalette({
+  open,
+  onOpenChange,
+  snapshot,
+  onNavigate,
+  onSync,
+  onProduce,
+  onToggleAutoPublish,
+  onScout,
+  onFocusDraft,
+  onFocusStory,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  snapshot: Snapshot;
+  onNavigate: (tab: Tab) => void;
+  onSync: () => void;
+  onProduce: () => void;
+  onToggleAutoPublish: () => void;
+  onScout: () => void;
+  onFocusDraft: (id: number) => void;
+  onFocusStory: (id: number) => void;
+}) {
+  const activeDrafts = useMemo(() => snapshot.drafts.filter((d) => d.status !== "rejected").slice(0, 30), [snapshot.drafts]);
+  const queuedIdeas = useMemo(() => snapshot.ideas.filter((i) => i.status === "queued").slice(0, 25), [snapshot.ideas]);
+
+  return (
+    <Command.Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      label="klipr command palette"
+      overlayClassName="cmdk-overlay"
+      contentClassName="cmdk-content"
+    >
+      <Command className="cmdk-root">
+        <div className="flex items-center gap-3 border-b border-white/[0.08] px-4">
+          <Search className="h-4 w-4 text-solar/80" />
+          <Command.Input className="cmdk-input" placeholder="Jump to a Short, story, or action..." />
+          <kbd className="rounded-md border border-white/[0.1] bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-white/40">ESC</kbd>
+        </div>
+        <Command.List className="cmdk-list thin-scrollbar">
+          <Command.Empty className="px-4 py-8 text-center text-[12px] text-white/40">No matching Shorts, stories, or commands.</Command.Empty>
+
+          <Command.Group heading="Navigate" className="cmdk-group">
+            {TABS.map((t) => (
+              <Command.Item key={t.id} className="cmdk-item" onSelect={() => { onNavigate(t.id); onOpenChange(false); }}>
+                <t.icon className="h-3.5 w-3.5 text-solar/80" />
+                <span>{t.label}</span>
+              </Command.Item>
+            ))}
+          </Command.Group>
+
+          <Command.Group heading="Actions" className="cmdk-group">
+            <Command.Item className="cmdk-item" onSelect={() => { onProduce(); onOpenChange(false); }}>
+              <Sparkles className="h-3.5 w-3.5 text-solar" />
+              <span>Produce Now</span>
+            </Command.Item>
+            <Command.Item className="cmdk-item" onSelect={() => { onSync(); onOpenChange(false); }}>
+              <RefreshCw className="h-3.5 w-3.5 text-kodak" />
+              <span>Sync Views</span>
+            </Command.Item>
+            <Command.Item className="cmdk-item" onSelect={() => { onScout(); onOpenChange(false); }}>
+              <Layers3 className="h-3.5 w-3.5 text-teal-300" />
+              <span>Run Scout</span>
+            </Command.Item>
+            <Command.Item className="cmdk-item" onSelect={() => { onToggleAutoPublish(); onOpenChange(false); }}>
+              <Zap className="h-3.5 w-3.5 text-amber-300" />
+              <span>Toggle Auto-Publish ({snapshot.settings.v2_auto_publish ? "On → Off" : "Off → On"})</span>
+            </Command.Item>
+          </Command.Group>
+
+          {activeDrafts.length ? (
+            <Command.Group heading="Shorts" className="cmdk-group">
+              {activeDrafts.map((d) => (
+                <Command.Item
+                  key={`draft-${d.id}`}
+                  value={`short ${d.id} ${d.title} ${d.status}`}
+                  className="cmdk-item"
+                  onSelect={() => { onFocusDraft(d.id); onOpenChange(false); }}
+                >
+                  <Film className="h-3.5 w-3.5 text-white/45" />
+                  <span className="min-w-0 flex-1 truncate">{truncate(d.title, 56)}</span>
+                  <span className="font-mono text-[10px] uppercase text-white/35">#{d.id} · {d.status}</span>
+                </Command.Item>
+              ))}
+            </Command.Group>
+          ) : null}
+
+          {queuedIdeas.length ? (
+            <Command.Group heading="Stories" className="cmdk-group">
+              {queuedIdeas.map((idea) => (
+                <Command.Item
+                  key={`idea-${idea.id}`}
+                  value={`story ${idea.id} ${idea.title}`}
+                  className="cmdk-item"
+                  onSelect={() => { onFocusStory(idea.id); onOpenChange(false); }}
+                >
+                  <Layers3 className="h-3.5 w-3.5 text-white/45" />
+                  <span className="min-w-0 flex-1 truncate">{truncate(idea.title, 56)}</span>
+                  <span className="font-mono text-[10px] text-white/35">#{idea.id}</span>
+                </Command.Item>
+              ))}
+            </Command.Group>
+          ) : null}
+        </Command.List>
+      </Command>
+    </Command.Dialog>
   );
 }
 
 export function Dashboard({ initial }: { initial: Snapshot }) {
   const [snapshot, setSnapshot] = useState<Snapshot>(initial);
-  const [tab, setTab] = useState<Tab>("library");
+  const [tab, setTab] = useState<Tab>("screening");
   const [busyKeys, setBusyKeys] = useState<Set<string>>(new Set());
   const [toast, setToast] = useState<{ id: number; kind: ToastKind; message: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [storyMode, setStoryMode] = useState(false);
   const [health, setHealth] = useState<{ stage?: string; busy?: boolean; rssMb?: number | null } | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [focusDraftId, setFocusDraftId] = useState<number | null>(null);
+  const [featuredDraft, setFeaturedDraft] = useState<Draft | null>(null);
+  const [focusStoryId, setFocusStoryId] = useState<number | null>(null);
 
   const notify = useCallback((kind: ToastKind, message: string) => {
     setToast({ id: Date.now(), kind, message });
@@ -120,6 +252,17 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
     } catch {
       // ignore
     }
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
   const refresh = useCallback(async () => {
@@ -145,18 +288,12 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
     return () => window.clearInterval(interval);
   }, [refresh, busyKeys.size]);
 
-  // Derive status dot and VmRSS from the newest controller checkpoint.
   useEffect(() => {
     const log = snapshot.controllerLogs[0];
-    const checks = (log?.checks ?? {}) as Record<string, unknown>;
-    const cpList = Array.isArray(checks.v2_rss_checkpoint) ? checks.v2_rss_checkpoint : checks.v2_rss_checkpoint ? [checks.v2_rss_checkpoint] : [];
-    const cp = (cpList[cpList.length - 1] ?? {}) as Record<string, unknown>;
-    const rss = typeof cp.rss_mb === "number" ? cp.rss_mb : typeof cp.rss === "number" ? cp.rss : typeof checks.rss_mb === "number" ? checks.rss_mb : null;
-    const stage = typeof cp.stage === "string" ? cp.stage : undefined;
-    setHealth({ stage, busy: false, rssMb: rss });
+    const t = log ? parseLogTelemetry(log) : null;
+    setHealth({ stage: t?.stage ?? undefined, busy: false, rssMb: t?.rssMb ?? null });
   }, [snapshot.controllerLogs]);
 
-  // Surface the result of the Google OAuth redirect and clean the URL.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const youtube = params.get("youtube");
@@ -164,7 +301,7 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
     const reason = params.get("reason");
     if (youtube === "connected") {
       notify("success", "YouTube connected. Post Now and scheduled uploads are live.");
-      setTab("settings");
+      setTab("studio");
     } else if (youtube === "denied") {
       notify("error", "Google authorization was cancelled.");
     } else if (youtube === "unconfigured") {
@@ -247,7 +384,7 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
         }),
         (payload) => action === "post_now" && payload.published ? `Published to YouTube — ${payload.published.videoId}` : ACTION_MESSAGES[action],
       );
-      if (action === "post_now" && result) setTab("library");
+      if (action === "post_now" && result) setTab("screening");
     },
     [withBusy],
   );
@@ -288,9 +425,8 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
 
   const generateIdea = useCallback(
     async (id: number, videoMode: VideoMode, voiceover?: File) => {
-      const animated = videoMode === "animated_2d";
       await withBusy(`idea-${id}`, async () => {
-        if (animated && voiceover) {
+        if (videoMode === "animated_2d" && voiceover) {
           const form = new FormData();
           form.append("voiceover", voiceover);
           await apiFetch(`/api/ideas/${id}/voiceover`, { method: "POST", body: form });
@@ -359,8 +495,13 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
       const failed = payload.results.filter((item) => !item.ok).length;
       return `Published ${payload.posted}/${payload.processed} due draft${payload.processed === 1 ? "" : "s"}${failed ? ` — ${failed} failed` : ""}.`;
     });
-    if (result && result.processed > 0) setTab("library");
+    if (result && result.processed > 0) setTab("screening");
   }, [withBusy]);
+
+  const syncViews = useCallback(
+    () => void withBusy("metrics-sync", () => apiFetch("/api/metrics/sync", { method: "POST", body: JSON.stringify({ force: true }) }), "Live YouTube stats synced."),
+    [withBusy],
+  );
 
   useEffect(() => {
     const timer = window.setInterval(() => { void apiFetch("/api/metrics/sync", { method: "POST", body: "{}" }).catch(() => undefined); }, 15 * 60 * 1000);
@@ -369,53 +510,76 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
 
   const posted = useMemo(() => snapshot.drafts.filter((d) => d.status === "posted"), [snapshot.drafts]);
   const totalViews = useMemo(() => posted.reduce((sum, d) => sum + Number(d.views ?? 0), 0), [posted]);
-  const inReview = useMemo(() => snapshot.drafts.filter((d) => d.status === "review" || d.status === "waiting_ok" || d.status === "approved" || d.status === "scheduled").length, [snapshot.drafts]);
+  const inReview = useMemo(() => snapshot.drafts.filter((d) => ["review", "waiting_ok", "approved", "scheduled"].includes(d.status)).length, [snapshot.drafts]);
+  const quotaUsed = useMemo(() => {
+    const today = istDateKey(snapshot.serverTime);
+    return snapshot.drafts.filter((d) => d.status === "posted" && (d.published_at || d.scheduled_for) && istDateKey(d.published_at || d.scheduled_for!) === today).length;
+  }, [snapshot.drafts, snapshot.serverTime]);
+  const memory = useMemo(() => latestMemory(snapshot.controllerLogs), [snapshot.controllerLogs]);
+  const statusStage = health?.stage?.replaceAll("_", " ");
+  const statusText = statusStage ? statusStage.charAt(0).toUpperCase() + statusStage.slice(1) : "Ready";
 
-  const latestRssLabel = (() => {
-    const log = snapshot.controllerLogs.find((l) => {
-      const c = l.checks as Record<string, unknown> | null;
-      return Boolean(c && typeof c === "object" && "v2_rss_checkpoint" in c);
-    });
-    const cp = (log?.checks as Record<string, any> | undefined)?.v2_rss_checkpoint;
-    return typeof cp?.rss_mb === "number" && Number.isFinite(cp.rss_mb) ? `${String(cp.stage ?? "stage").replaceAll("_", " ")} ${cp.rss_mb} MB` : null;
-  })();
-  const rssMb = health?.rssMb ?? null;
-  const statusText = health?.busy ? (health.stage?.replaceAll("_", " ") || "working") : "Ready";
-  const statusDot = health?.busy ? "bg-amber-300 shadow-[0_0_0_4px_rgba(252,211,77,0.12)]" : "bg-emerald-400 shadow-[0_0_0_4px_rgba(52,211,153,0.10)]";
+  // Ambient mesh shifts with the active view and featured Short.
+  const ambient = useMemo(() => {
+    if (tab === "screening") {
+      const isPosted = featuredDraft?.status === "posted";
+      return isPosted
+        ? { a: "rgba(20,184,166,0.14)", b: "rgba(245,158,11,0.11)", c: "rgba(255,90,54,0.08)", focus: "left" as const }
+        : { a: "rgba(245,158,11,0.17)", b: "rgba(255,90,54,0.13)", c: "rgba(20,184,166,0.08)", focus: "left" as const };
+    }
+    if (tab === "storyDeck") return { a: "rgba(245,158,11,0.13)", b: "rgba(20,184,166,0.11)", c: "rgba(255,90,54,0.08)", focus: "center" as const };
+    if (tab === "pipeline") return { a: "rgba(255,90,54,0.13)", b: "rgba(20,184,166,0.12)", c: "rgba(245,158,11,0.08)", focus: "right" as const };
+    return { a: "rgba(245,158,11,0.12)", b: "rgba(255,90,54,0.11)", c: "rgba(20,184,166,0.1)", focus: "center" as const };
+  }, [tab, featuredDraft]);
 
-  const tabs: Array<{ id: Tab; label: string; shortLabel: string; icon: typeof Clapperboard }> = [
-    { id: "library", label: "Library", shortLabel: "Library", icon: Clapperboard },
-    { id: "queue", label: "Queue", shortLabel: "Queue", icon: Radar },
-    { id: "logs", label: "Logs", shortLabel: "Logs", icon: ListChecks },
-    { id: "settings", label: "Settings", shortLabel: "Settings", icon: Settings2 },
-  ];
+  const handleFeaturedChange = useCallback((draft: Draft | null) => setFeaturedDraft(draft), []);
 
+  const telemetryById = useMemo(() => Object.fromEntries(
+    snapshot.controllerLogs.map((log) => {
+      const checks = log.checks as Record<string, unknown>;
+      const str = (v: unknown) => (typeof v === "string" || typeof v === "number" ? String(v) : undefined);
+      return [log.draft_id ?? -1, {
+        writer: str(checks.writer_model) ?? str(checks.writer),
+        reviewer: str(checks.reviewer_model) ?? str(checks.reviewer),
+        qa: str(log.quality_score),
+        reason: log.reason,
+      }];
+    }).filter(([id]) => id !== -1),
+  ), [snapshot.controllerLogs]);
+
+  const syncBusy = busyKeys.has("metrics-sync");
+  const produceBusy = busyKeys.has("produce-now") || busyKeys.has("schedule-cycle");
   const setupIssue = !snapshot.configured
     ? snapshot.error ?? "Supabase is not configured. Add your keys to dashboard/.env.local and run supabase/schema.sql."
     : snapshot.error;
 
-  const syncBusy = busyKeys.has("metrics-sync");
-  const produceBusy = busyKeys.has("produce-now") || busyKeys.has("schedule-cycle");
-
   return (
-    <div className="min-h-screen bg-[#0A0A0B] text-white">
-      {/* Top bar */}
-      <header className="sticky top-0 z-50 border-b border-white/[0.07] bg-[#0A0A0B]/90 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-[1600px] items-center justify-between gap-3 px-4 sm:px-6">
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="flex items-center gap-2">
-              <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#FF6B2C] text-[12px] font-bold text-[#0A0A0B]">k</span>
-              <span className="hidden text-[15px] font-semibold tracking-tight text-white sm:inline">klipr<span className="text-[#FF6B2C]">.</span></span>
-            </div>
-            <div className="hidden items-center gap-2 rounded-full border border-white/[0.07] bg-white/[0.02] px-2.5 py-1 lg:flex">
-              <span className={cn("h-1.5 w-1.5 rounded-full", statusDot)} />
-              <span className="max-w-[140px] truncate text-[11px] text-white/55 capitalize">{statusText}</span>
-              {typeof rssMb === "number" ? <span className="text-[11px] text-white/30 tabular-nums">{rssMb.toFixed(0)} MB</span> : null}
-            </div>
+    <div className="relative min-h-screen bg-[#060608] text-white">
+      <AmbientCanvas {...ambient} />
+
+      {/* Floating Glass Command Dock */}
+      <header className="sticky top-3 z-50 mx-auto max-w-6xl px-3 sm:px-4">
+        <div className="glass-pill flex h-14 items-center justify-between gap-2 rounded-[22px] px-2.5 sm:rounded-full sm:px-3">
+          <div className="flex min-w-0 items-center gap-2">
+            <button type="button" onClick={() => setTab("screening")} className="flex items-center gap-2" aria-label="klipr home">
+              <ApertureMark />
+              <span className="hidden text-[15px] font-semibold tracking-tight text-white sm:inline">
+                klipr<span className="text-solar">.</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("pipeline")}
+              title="Jump to Pipeline"
+              className="hidden items-center gap-2 rounded-full border border-white/[0.09] bg-white/[0.035] px-2.5 py-1.5 transition hover:bg-white/[0.07] md:inline-flex"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-kodak shadow-[0_0_10px_rgba(20,184,166,0.9)] animate-pulseSoft" />
+              <span className="max-w-[120px] truncate font-mono text-[10px] text-white/60">{statusText}</span>
+            </button>
           </div>
 
-          <nav className="flex min-w-0 flex-1 items-center justify-center gap-1 overflow-x-auto no-scrollbar">
-            {tabs.map((t) => {
+          <nav className="hidden items-center gap-1 md:flex">
+            {TABS.map((t) => {
               const active = tab === t.id;
               return (
                 <button
@@ -423,24 +587,56 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
                   type="button"
                   onClick={() => setTab(t.id)}
                   className={cn(
-                    "relative shrink-0 rounded-md px-1.5 py-2 text-[12px] font-medium transition-colors sm:px-3 sm:text-[13px]",
-                    active ? "text-white" : "text-white/42 hover:text-white/75",
+                    "relative rounded-full px-3.5 py-2 text-[12px] font-medium transition-colors",
+                    active ? "text-white" : "text-white/45 hover:text-white/80",
                   )}
                 >
+                  {active ? (
+                    <motion.span
+                      layoutId="dock-active-pill"
+                      transition={{ type: "spring", stiffness: 420, damping: 34 }}
+                      className="absolute inset-0 rounded-full border border-solar/25 bg-gradient-to-r from-solar/[0.16] to-coral/[0.1] shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_0_22px_-10px_rgba(245,158,11,0.7)]"
+                    />
+                  ) : null}
                   <span className="relative z-10 flex items-center gap-1.5">
-                    <t.icon className="hidden h-3.5 w-3.5 sm:block" />
-                    <span className="hidden sm:inline">{t.label}</span>
-                    <span className="sm:hidden">{t.shortLabel}</span>
+                    <t.icon className="h-3.5 w-3.5" />
+                    {t.label}
                   </span>
-                  {active ? <motion.span layoutId="tab-underline" transition={{ type: "spring", stiffness: 460, damping: 36 }} className="absolute inset-x-2 -bottom-[9px] h-px bg-[#FF6B2C]" /> : null}
                 </button>
               );
             })}
           </nav>
 
-          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
-            <div className="hidden items-center gap-2 lg:flex">
-              <span className="text-[11px] text-white/45">Auto-Publish</span>
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="Open command palette"
+              title="Command palette (⌘K)"
+              className="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/[0.09] bg-white/[0.035] px-2.5 text-[11px] text-white/65 transition hover:bg-white/[0.08] hover:text-white"
+            >
+              <CommandIcon className="h-3.5 w-3.5" />
+              <kbd className="hidden font-mono text-[10px] text-white/45 sm:inline">⌘K</kbd>
+            </button>
+
+            <div className="group/sync relative">
+              <button
+                type="button"
+                title={lastSyncedAt ? `Last synced ${new Date(lastSyncedAt).toLocaleTimeString()}` : "Sync live stats"}
+                onClick={syncViews}
+                disabled={syncBusy}
+                aria-label="Sync views"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/[0.09] bg-white/[0.035] text-white/65 transition hover:bg-white/[0.08] hover:text-white disabled:opacity-50"
+              >
+                <RefreshCw className={cn("h-3.5 w-3.5", syncBusy && "animate-spin")} />
+              </button>
+              <span className="pointer-events-none absolute right-0 top-11 z-50 hidden whitespace-nowrap rounded-lg border border-white/[0.1] bg-[#0D0D10]/95 px-2.5 py-1.5 font-mono text-[10px] text-white/70 shadow-lg backdrop-blur-xl group-hover/sync:block">
+                {lastSyncedAt ? `Last synced ${new Date(lastSyncedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "Sync live stats"}
+              </span>
+            </div>
+
+            <div className="hidden items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.025] px-2.5 py-1.5 lg:flex">
+              <span className="text-[10px] font-medium text-white/55">Auto-Publish</span>
               <Toggle
                 checked={snapshot.settings.v2_auto_publish}
                 onChange={(v) => void changeV2AutoPublish(v)}
@@ -448,98 +644,119 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
                 label="Auto-publish"
               />
             </div>
-            <button
-              type="button"
-              title={lastSyncedAt ? `Last synced ${new Date(lastSyncedAt).toLocaleTimeString()}` : "Sync live stats"}
-              onClick={() => void withBusy("metrics-sync", () => apiFetch("/api/metrics/sync", { method: "POST", body: JSON.stringify({ force: true }) }), "Live YouTube stats synced.")}
-              disabled={syncBusy}
-              className="inline-flex h-9 items-center gap-2 rounded-lg border border-white/[0.07] bg-white/[0.02] px-2.5 text-[12px] font-medium text-white/70 transition hover:bg-white/[0.05] hover:text-white disabled:opacity-50 sm:px-3"
-            >
-              <RefreshCw className={cn("h-3.5 w-3.5", syncBusy && "animate-spin")} />
-              <span className="hidden md:inline">Sync</span>
-            </button>
-            <button
-              type="button"
+
+            <ShimmerButton
               onClick={() => void produceNow()}
               disabled={produceBusy}
-              className="inline-flex h-9 items-center gap-2 rounded-lg bg-[#FF6B2C] px-2.5 text-[12px] font-semibold text-[#0A0A0B] transition hover:bg-[#ff7d47] disabled:opacity-50 sm:px-3.5"
+              className="h-9 !px-3 sm:!px-4"
+              title="Produce a new Short now"
             >
-              {produceBusy ? <Activity className="h-3.5 w-3.5 animate-pulse" /> : <ArrowUpRight className="h-3.5 w-3.5" />}
-              <span className="hidden sm:inline">Produce Now</span>
-            </button>
+              {produceBusy ? <Activity className="relative z-10 h-3.5 w-3.5 animate-pulse" /> : <Zap className="relative z-10 h-3.5 w-3.5 fill-current" />}
+              <span className="relative z-10">Produce</span>
+            </ShimmerButton>
           </div>
         </div>
+
+        {/* Mobile tab strip */}
+        <nav className="glass-pill mt-2 flex h-10 items-center gap-1 rounded-full p-1 md:hidden">
+          {TABS.map((t) => {
+            const active = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                className={cn(
+                  "relative flex min-w-0 flex-1 items-center justify-center gap-1 rounded-full px-1 text-[10px] font-medium transition-colors sm:text-[11px]",
+                  active ? "text-white" : "text-white/45",
+                )}
+              >
+                {active ? (
+                  <motion.span
+                    layoutId="dock-active-pill-mobile"
+                    transition={{ type: "spring", stiffness: 420, damping: 34 }}
+                    className="absolute inset-0 rounded-full border border-solar/25 bg-gradient-to-r from-solar/[0.16] to-coral/[0.1]"
+                  />
+                ) : null}
+                <t.icon className="relative z-10 h-3 w-3 shrink-0" />
+                <span className="relative z-10 truncate">{t.label}</span>
+              </button>
+            );
+          })}
+        </nav>
       </header>
 
       {setupIssue ? (
-        <div className="mx-auto max-w-[1600px] px-4 pt-4 sm:px-6">
-          <div className="flex items-start gap-3 rounded-xl border border-amber-300/15 bg-amber-300/[0.04] px-4 py-3">
+        <div className="relative z-10 mx-auto max-w-6xl px-4 pt-4 sm:px-6">
+          <div className="flex items-start gap-3 rounded-2xl border border-amber-300/20 bg-amber-400/[0.06] px-4 py-3 backdrop-blur-xl">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
             <div>
               <p className="text-[12px] font-medium text-amber-100/90">Setup needed</p>
-              <p className="mt-1 text-[11px] leading-relaxed text-amber-100/50">{setupIssue}</p>
+              <p className="mt-1 text-[11px] leading-relaxed text-amber-100/55">{setupIssue}</p>
             </div>
           </div>
         </div>
       ) : null}
 
-      <main className="mx-auto max-w-[1600px] px-4 py-6 sm:px-6">
-        {tab === "library" ? (
-          <div className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.07] pb-4">
-              <div className="flex flex-wrap items-center divide-x divide-white/[0.07]">
-                <MetricPill label="Total Views" value={totalViews} />
-                <MetricPill label="Live Shorts" value={posted.length} />
-                <MetricPill label="In Review" value={inReview} />
-                <div className="flex items-baseline gap-2 px-3 py-2">
-                  <span className="text-[18px] font-semibold tracking-tight text-white tabular-nums">{snapshot.settings.v2_auto_publish ? "On" : "Off"}</span>
-                  <span className="text-[11px] text-white/40">Auto-Publish</span>
-                </div>
-                <div className="flex items-baseline gap-2 px-3 py-2">
-                  <span className="text-[18px] font-semibold tracking-tight text-white tabular-nums">{snapshot.settings.daily_limit}/day</span>
-                  <span className="text-[11px] text-white/40">Daily Quota</span>
-                </div>
-              </div>
-              <div className="flex items-center gap-2 text-[11px] text-white/35">
-                <Clock3 className="h-3.5 w-3.5" />
-                <span>Synced {lastSyncedAt ? new Date(lastSyncedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "just now"}</span>
-                {latestRssLabel ? <span className="hidden text-white/20 sm:inline">· {latestRssLabel}</span> : null}
-              </div>
-            </div>
-
-            <DraftsStudio
-              drafts={snapshot.drafts}
-              ideasById={ideasById}
-              busyKeys={busyKeys}
-              youtubeConnected={snapshot.settings.youtube_connected}
-              nowISO={snapshot.serverTime}
-              onSave={saveDraft}
-              onAction={draftAction}
-              onRefreshViews={() => void withBusy("metrics-sync", () => apiFetch("/api/metrics/sync", { method: "POST", body: JSON.stringify({ force: true }) }), "Live YouTube stats refreshed.")}
-              onOpenConnections={() => setTab("settings")}
-              telemetryById={Object.fromEntries(
-                snapshot.controllerLogs.map((log) => {
-                  const checks = log.checks as Record<string, unknown>;
-                  const str = (v: unknown) => (typeof v === "string" || typeof v === "number" ? String(v) : undefined);
-                  return [log.draft_id ?? -1, {
-                    writer: str(checks.writer_model) ?? str(checks.writer),
-                    reviewer: str(checks.reviewer_model) ?? str(checks.reviewer),
-                    qa: str(log.quality_score),
-                    reason: log.reason,
-                  }];
-                }).filter(([id]) => id !== -1),
-              )}
+      {/* Studio Pulse Strip */}
+      <div className="relative z-10 mx-auto max-w-[1500px] px-4 pt-5 sm:px-6">
+        <div className="-mx-4 flex items-center gap-2 overflow-x-auto px-4 pb-1 no-scrollbar sm:mx-0 sm:flex-wrap sm:px-0">
+          <PulsePill label="Total Views" accent="bg-solar shadow-[0_0_8px_rgba(245,158,11,0.75)]">
+            <CountUp value={totalViews} />
+          </PulsePill>
+          <PulsePill label="Live Shorts" accent="bg-kodak shadow-[0_0_8px_rgba(20,184,166,0.75)]">
+            <CountUp value={posted.length} />
+          </PulsePill>
+          <PulsePill label="In Review" accent="bg-coral shadow-[0_0_8px_rgba(255,90,54,0.75)]">
+            <CountUp value={inReview} />
+          </PulsePill>
+          <div className="glass-pill flex shrink-0 items-center gap-2.5 rounded-full py-1.5 pl-3 pr-4">
+            <ProgressRing
+              value={quotaUsed}
+              max={Math.max(1, snapshot.settings.daily_limit)}
+              size={32}
+              stroke={3}
+              color="#F59E0B"
+              label={`${quotaUsed}/${snapshot.settings.daily_limit}`}
             />
+            <span className="font-mono text-[9px] uppercase tracking-[0.14em] text-white/45">Daily Quota</span>
           </div>
+          <PulsePill label="Peak RAM" accent="bg-teal-300 shadow-[0_0_8px_rgba(94,234,212,0.75)]">
+            {memory.rss !== null ? memory.rss.toFixed(0) : "—"} / {memory.child !== null ? memory.child.toFixed(1) : "—"} <span className="text-[10px] font-normal text-white/45">MB</span>
+          </PulsePill>
+          <div className="ml-auto hidden items-center gap-1.5 font-mono text-[10px] text-white/30 xl:flex">
+            <Eye className="h-3 w-3" /> Synced {lastSyncedAt ? new Date(lastSyncedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "just now"}
+          </div>
+        </div>
+      </div>
+
+      <main className="relative z-10 mx-auto max-w-[1500px] px-4 pb-16 pt-6 sm:px-6 sm:pt-8">
+        {tab === "screening" ? (
+          <DraftsStudio
+            drafts={snapshot.drafts}
+            ideasById={ideasById}
+            busyKeys={busyKeys}
+            youtubeConnected={snapshot.settings.youtube_connected}
+            nowISO={snapshot.serverTime}
+            onSave={saveDraft}
+            onAction={draftAction}
+            onRefreshViews={syncViews}
+            onOpenConnections={() => setTab("studio")}
+            telemetryById={telemetryById}
+            onFeaturedChange={handleFeaturedChange}
+            focusDraftId={focusDraftId}
+          />
         ) : null}
 
-        {tab === "queue" ? (
+        {tab === "storyDeck" ? (
           <ViralRadar
             channels={snapshot.channels}
             ideas={snapshot.ideas}
             busyKeys={busyKeys}
             storyMode={storyMode}
             videoMode={snapshot.settings.video_mode}
+            dailyLimit={snapshot.settings.daily_limit}
+            quotaUsed={quotaUsed}
             onLoadStoryPreset={loadStoryPreset}
             onAddChannel={addChannel}
             onToggleChannel={toggleChannel}
@@ -547,14 +764,15 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
             onGenerateIdea={generateIdea}
             onRemoveVoiceover={removeIdeaVoiceover}
             onScoutNow={scoutNow}
-            onOpenDrafts={() => setTab("library")}
+            onOpenDrafts={() => setTab("screening")}
             onProduceIdea={(id) => produceIdea(id)}
             onRequeueIdea={(id) => requeueIdea(id)}
             onSkipIdea={(id) => skipIdea(id)}
+            focusIdeaId={focusStoryId}
           />
         ) : null}
 
-        {tab === "logs" ? (
+        {tab === "pipeline" ? (
           <BrainController
             brainMemory={snapshot.brainMemory}
             controllerLogs={snapshot.controllerLogs}
@@ -563,72 +781,55 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
           />
         ) : null}
 
-        {tab === "settings" ? (
-          <div className="space-y-6">
+        {tab === "studio" ? (
+          <div className="min-w-0 space-y-6">
             <div>
-              <h1 className="text-[22px] font-semibold tracking-tight text-white">Settings</h1>
-              <p className="mt-1 text-[13px] text-white/42">Connections, autopilot, and publishing controls.</p>
+              <p className="font-mono text-[10px] uppercase tracking-[0.24em] text-solar/80">04 · Hardware Deck</p>
+              <h1 className="mt-2 text-[28px] font-semibold tracking-tight text-white sm:text-[34px]">
+                The <span className="font-serif-edit font-normal italic text-amber-100/90">Studio</span>
+              </h1>
             </div>
-            <div className="grid gap-5 xl:grid-cols-2">
-              <div className="min-w-0">
-                <Connections
-                  settings={snapshot.settings}
-                  youtubeChannel={snapshot.youtubeChannel}
-                  infra={snapshot.infra}
-                  busyKeys={busyKeys}
-                  statusNote={snapshot.error}
-                  onDisconnect={disconnectYouTube}
-                  onPublishDue={publishDue}
-                />
-              </div>
-              <div className="min-w-0 space-y-5">
-                <div className="overflow-hidden rounded-2xl border border-white/[0.07] bg-[#111114] p-5">
-                  <div className="flex flex-wrap items-start justify-between gap-4">
-                    <div>
-                      <p className="text-[14px] font-semibold text-white">Autopilot &amp; Cron</p>
-                      <p className="mt-1 text-[12px] leading-relaxed text-white/42">Control live publishing and external keep-awake / cron triggers.</p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] text-white/45">Auto-Publish</span>
-                      <Toggle checked={snapshot.settings.v2_auto_publish} onChange={(v) => void changeV2AutoPublish(v)} disabled={busyKeys.has("settings")} label="Auto-publish" />
-                    </div>
-                  </div>
-                  <div className="mt-4 grid grid-cols-2 gap-3">
-                    <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
-                      <p className="text-[11px] text-white/40">Daily quota</p>
-                      <p className="mt-1 text-[18px] font-semibold tabular-nums text-white">{snapshot.settings.daily_limit}<span className="ml-1 text-[12px] font-normal text-white/35">/ day</span></p>
-                    </div>
-                    <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
-                      <p className="text-[11px] text-white/40">Mode</p>
-                      <p className="mt-1 text-[18px] font-semibold text-white">{snapshot.settings.v2_auto_publish ? "Live" : "Review"}</p>
-                    </div>
-                  </div>
-                  <div className="mt-4 rounded-xl border border-white/[0.07] bg-black/20 p-4">
-                    <p className="text-[11px] font-medium text-white/55">External cron / keep-awake</p>
-                    <div className="mt-3 space-y-2 text-[12px]">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="rounded-md bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-white/70">GET</span>
-                        <code className="font-mono text-[11px] text-white/65">https://klipr-engine.onrender.com/health</code>
-                        <span className="text-white/30">every ≤ 14 min (public)</span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="rounded-md bg-[#FF6B2C]/15 px-1.5 py-0.5 font-mono text-[10px] text-[#FF8A5A]">POST</span>
-                        <code className="font-mono text-[11px] text-white/65">https://klipr-engine.onrender.com/autopilot</code>
-                      </div>
-                      <p className="text-[11px] leading-relaxed text-white/35">Body: <code className="font-mono text-white/55">{"{}"}</code> · <code className="font-mono text-white/55">Content-Type: application/json</code>. Send <code className="font-mono text-white/55">Authorization: Bearer &lt;secret&gt;</code> only if an autopilot/API secret is configured in env.</p>
-                    </div>
-                  </div>
-                </div>
-                <AutopilotGrid settings={snapshot.settings} drafts={snapshot.drafts} nowISO={snapshot.serverTime} onOpenDrafts={() => setTab("library")} />
-              </div>
+            <div className="grid items-start gap-5 xl:grid-cols-2">
+              <Connections
+                settings={snapshot.settings}
+                youtubeChannel={snapshot.youtubeChannel}
+                infra={snapshot.infra}
+                busyKeys={busyKeys}
+                statusNote={snapshot.error}
+                engineActive={snapshot.configured && snapshot.controllerLogs.length > 0}
+                v2PipelineActive={snapshot.drafts.some((d) => Boolean((d.metadata as any)?.qa_score))}
+                onDisconnect={disconnectYouTube}
+                onPublishDue={publishDue}
+              />
+              <AutopilotGrid
+                settings={snapshot.settings}
+                drafts={snapshot.drafts}
+                nowISO={snapshot.serverTime}
+                onOpenDrafts={() => setTab("screening")}
+                onToggleAutoPublish={(v) => void changeV2AutoPublish(v)}
+                autoPublishBusy={busyKeys.has("settings")}
+              />
             </div>
           </div>
         ) : null}
       </main>
 
-      <div className="pointer-events-none fixed bottom-5 right-5 z-50 flex flex-col gap-2">
+      <div className="pointer-events-none fixed bottom-5 right-5 z-[85] flex flex-col gap-2">
         {toast ? <Toast kind={toast.kind} message={toast.message} onClose={() => setToast(null)} /> : null}
       </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        snapshot={snapshot}
+        onNavigate={setTab}
+        onSync={syncViews}
+        onProduce={() => void produceNow()}
+        onToggleAutoPublish={() => void changeV2AutoPublish(!snapshot.settings.v2_auto_publish)}
+        onScout={() => void scoutNow()}
+        onFocusDraft={(id) => { setFocusDraftId(id); setTab("screening"); }}
+        onFocusStory={(id) => { setFocusStoryId(id); setTab("storyDeck"); }}
+      />
     </div>
   );
 }

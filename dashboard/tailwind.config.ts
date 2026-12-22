@@ -6,43 +6,26 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
+        velvet: "#060608",
+        solar: "#F59E0B",
+        coral: "#FF5A36",
+        kodak: "#14B8A6",
         ink: {
-          950: "#0A0A0B",
-          900: "#111114",
+          950: "#060608",
+          900: "#0D0D10",
           850: "#141418",
-          800: "#18181C",
-          700: "#232329",
         },
-        canvas: "#0A0A0B",
-        panel: "#111114",
-        hairline: "rgba(255,255,255,0.07)",
-        acid: {
-          DEFAULT: "#FF6B2C",
-          soft: "#FF8A5A",
-          dim: "#CC5522",
-        },
-        ember: "#FFB02E",
-        sky: "#62b6ff",
       },
       fontFamily: {
-        sans: [
-          "Inter",
-          "Geist",
-          "ui-sans-serif",
-          "-apple-system",
-          "BlinkMacSystemFont",
-          "Segoe UI",
-          "Roboto",
-          "Helvetica Neue",
-          "Arial",
-          "Noto Sans Devanagari",
-          "sans-serif",
-        ],
-        mono: ["ui-monospace", "SFMono-Regular", "Menlo", "Consolas", "monospace"],
+        sans: ["var(--font-space)", "var(--font-devanagari)", "ui-sans-serif", "sans-serif"],
+        display: ["var(--font-space)", "ui-sans-serif", "sans-serif"],
+        serif: ["var(--font-serif)", "Georgia", "serif"],
+        devanagari: ["var(--font-devanagari)", "var(--font-space)", "sans-serif"],
+        mono: ["var(--font-mono)", "ui-monospace", "monospace"],
       },
       boxShadow: {
-        glow: "0 0 0 1px rgba(255,107,44,0.18), 0 16px 50px -20px rgba(255,107,44,0.28)",
-        panel: "0 18px 50px -30px rgba(0,0,0,0.9)",
+        panel: "0 24px 60px -40px rgba(0,0,0,0.9)",
+        halo: "0 0 80px -20px rgba(245,158,11,0.35)",
       },
       keyframes: {
         pulseSoft: {

@@ -1,33 +1,58 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
+import { Instrument_Serif, JetBrains_Mono, Noto_Sans_Devanagari, Space_Grotesk } from "next/font/google";
 import "./globals.css";
 
+const spaceGrotesk = Space_Grotesk({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+  variable: "--font-space",
+  display: "swap",
+});
+
+const instrumentSerif = Instrument_Serif({
+  subsets: ["latin"],
+  weight: "400",
+  style: ["normal", "italic"],
+  variable: "--font-serif",
+  display: "swap",
+});
+
+const notoDevanagari = Noto_Sans_Devanagari({
+  subsets: ["devanagari"],
+  weight: ["400", "500", "600", "700"],
+  variable: "--font-devanagari",
+  display: "swap",
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ["latin"],
+  weight: ["400", "500", "600"],
+  variable: "--font-mono",
+  display: "swap",
+});
+
 export const metadata: Metadata = {
-  title: "Klipr — Autonomous Shorts Studio",
+  title: "klipr. — AI Shorts Screening Room",
   description:
-    "Klipr scouts viral Shorts, writes high-retention scripts, renders captioned Shorts, and keeps review-only V2 drafts ready for approval.",
+    "Klipr scouts viral stories, writes Hindi scripts, renders cinematic Shorts and screens them before publish.",
   icons: {
     icon: "/favicon.svg",
   },
   openGraph: {
-    title: "Klipr — Autonomous Shorts Studio",
-    description: "Scout. Remix. Render. Publish. A cinematic_story_v2 Shorts studio.",
+    title: "klipr. — AI Shorts Screening Room",
+    description: "Scout. Write. Render. Screen. A cinematic AI Shorts studio.",
     type: "website",
   },
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" className="dark">
-      <head>
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
-        <link
-          href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600;700&display=swap"
-          rel="stylesheet"
-        />
-      </head>
-      <body className="min-h-screen overflow-x-hidden bg-[#0A0A0B] text-white antialiased">
+    <html
+      lang="en"
+      className={`dark ${spaceGrotesk.variable} ${instrumentSerif.variable} ${notoDevanagari.variable} ${jetbrainsMono.variable}`}
+    >
+      <body className="min-h-screen overflow-x-hidden bg-[#060608] text-white antialiased">
         {children}
       </body>
     </html>

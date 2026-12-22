@@ -28,6 +28,7 @@ export interface ViralIdea {
   video_mode?: VideoMode;
   /** Optional uploaded katha voiceover, used only by the 2D animated renderer. */
   voiceover_url?: string | null;
+  metadata?: Record<string, unknown> | null;
   created_at: string;
 }
 
