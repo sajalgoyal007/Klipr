@@ -236,7 +236,7 @@ class Config:
         default_factory=lambda: _env_bool("SCOUT_AUTO_MODE", True)
     )
     daily_top_n: int = field(default_factory=lambda: _env_int("DAILY_TOP_N", 8))
-    daily_video_limit: int = field(default_factory=lambda: _env_int("DAILY_VIDEO_LIMIT", 8))
+    daily_video_limit: int = field(default_factory=lambda: _env_int("DAILY_VIDEO_LIMIT", 3))
     min_story_score: int = field(default_factory=lambda: _env_int("MIN_STORY_SCORE", 40))
     autopilot_enabled: bool = field(default_factory=lambda: _env_bool("AUTOPILOT_ENABLED", True))
     autopilot_interval_hours: float = field(default_factory=lambda: _env_float("AUTOPILOT_INTERVAL_HOURS", 2.5))

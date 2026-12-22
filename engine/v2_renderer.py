@@ -17,6 +17,12 @@ import time
 from pathlib import Path
 from typing import Any
 
+try:
+    import resource  # type: ignore
+except Exception:  # Windows
+    resource = None  # type: ignore
+
+
 from config import CFG, Config
 from media import probe_duration
 from utils import run_command
@@ -41,8 +47,28 @@ def rss_mb() -> float | None:
         return None
 
 
+def _child_ru_maxrss_mb() -> float | None:
+    """Peak RSS of child processes (Linux reports KB; Windows is unsupported/null)."""
+    if resource is None or os.name == "nt":
+        return None
+    try:
+        value = int(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+    except Exception:
+        return None
+    if value <= 0:
+        return 0.0
+    # Linux ru_maxrss is KB.
+    return round(value / 1024.0, 1)
+
+
 def checkpoint(stage: str, **fields: Any) -> dict[str, Any]:
-    payload = {"stage": stage, "rss_mb": rss_mb(), "ts": round(time.time(), 3), **fields}
+    payload = {
+        "stage": stage,
+        "rss_mb": rss_mb(),
+        "child_ru_maxrss_mb": _child_ru_maxrss_mb(),
+        "ts": round(time.time(), 3),
+        **fields,
+    }
     msg = "V2_RSS " + " ".join(f"{k}={v}" for k, v in payload.items())
     log.info(msg)
     print(msg, flush=True)

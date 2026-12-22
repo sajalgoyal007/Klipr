@@ -30,7 +30,7 @@ class V2Tests(unittest.TestCase):
 
     def test_story_bank_and_actual_retrieval(self):
         bank = cloud_scout.load_story_bank()
-        self.assertEqual(len(bank), 12)
+        self.assertGreaterEqual(len(bank), 50)
         self.assertEqual(bank[0]["source_url"], "https://www.isro.gov.in/APPLE.html")
         with patch.object(cloud_scout, "_get", side_effect=TimeoutError):
             packet = cloud_scout.retrieve_fact_packet({"title": "invented headline", "summary": "fake evidence",
@@ -81,7 +81,7 @@ class V2Tests(unittest.TestCase):
         )
         self.assertIn("every supported", prompt)
         self.assertIn("avoid banned newsreader phrases", prompt)
-        self.assertIn("BANNED stiff/newsreader phrases", llm.V2_WRITER_SYSTEM_PROMPT)
+        self.assertIn("BANNED stiff/newsreader/cliché phrases", llm.V2_WRITER_SYSTEM_PROMPT)
 
     def test_repair_prompts_include_fact_packet_and_word_target(self):
         packet = {
@@ -122,15 +122,22 @@ class V2Tests(unittest.TestCase):
         self.assertFalse(verdict["passed"])
 
     def test_subjective_ending_note_does_not_block_hard_gate_pass(self):
-        scene_text = "सैटेलाइट टेस्ट सिग्नल लॉन्च दिक्कत पता चला सच खुला राज आज"
+        scene_texts = [
+            "सैटेलाइट का टेस्ट हुआ सिग्नल में दिक्कत पता चला सच खुला राज आज",
+            "खुले मैदान में टीम पहुंची सिग्नल की दिक्कत का हल खोजा गया",
+            "लकड़ी की गाड़ी लाए जहां चुंबकीय असर न हो टेस्ट साफ चला",
+            "सैटेलाइट का सिग्नल मिला टीम को राहत मिली काम आगे बढ़ा",
+            "असल वजह समझ आई और गलत जगह की गलती पकड़ में आ गई",
+            "जुगाड़ से काम हुआ और सैटेलाइट का रास्ता साफ हो गया",
+        ]
         package = {
             "title": "टेस्ट #Shorts",
-            "script": " ".join([scene_text] * 6),
+            "script": " ".join(scene_texts),
             "scenes": [
-                {"text": scene_text,
+                {"text": scene_texts[i],
                  "visual_prompt": "cinematic field test at sunrise, real engineers",
                  "claim_ids": ["c1"], "motion": "punch_in", "sfx_cue": "boom"}
-                for _ in range(6)
+                for i in range(6)
             ],
         }
         fact_packet = {"facts": [{"fact_id": "c1", "statement": "approved fact", "allowed_quantities": [], "source_url": "https://example.com"}]}
@@ -360,6 +367,82 @@ class V2Tests(unittest.TestCase):
         self.assertIsNone(result)
         reason = db.skip_idea.call_args.args[1]
         self.assertIn("evidence_missing_hook_fact", reason)
+
+
+
+    def test_story_bank_schema_and_uniqueness(self):
+        bank = cloud_scout.load_story_bank()
+        self.assertGreaterEqual(len(bank), 50)
+        ids = [str(e.get("id") or "") for e in bank]
+        self.assertEqual(len(ids), len(set(ids)))
+        for e in bank:
+            for key in ("id","title","category","kind","hook_angle","source_url","fact_packet"):
+                self.assertTrue(e.get(key), (e.get("id"), key))
+            self.assertIn(e.get("kind"), ("documented","folklore"))
+            fp = e.get("fact_packet") or {}
+            facts = fp.get("facts") or []
+            self.assertGreaterEqual(len(facts), 3, e.get("id"))
+            self.assertIsInstance(e.get("allowed_quantities"), list)
+            texts = " ".join(str(f.get("statement") or "") for f in facts)
+            self.assertTrue(len(texts) > 30, e.get("id"))
+
+    def test_daily_cap_enforced_to_safe_max(self):
+        from db import Database
+        db = Database.__new__(Database)
+        db.cfg = Mock(daily_video_limit=8)
+        db.get_settings = Mock(return_value={"daily_limit": 99})
+        self.assertEqual(db.daily_limit(), 3)
+        db.get_settings = Mock(return_value={"daily_limit": 2})
+        db.cfg = Mock(daily_video_limit=8)
+        self.assertEqual(db.daily_limit(), 2)
+
+    def test_storage_retention_filter_only_old_posted(self):
+        from db import Database
+        from datetime import datetime, timedelta, timezone
+        db = Database.__new__(Database)
+        old = (datetime.now(timezone.utc) - timedelta(days=20)).isoformat()
+        recent = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+        rows = [
+            {"id": 1, "status": "posted", "video_url": "https://x.supabase.co/storage/v1/object/public/klipr-renders/a.mp4", "created_at": old, "posted_at": old},
+            {"id": 2, "status": "review", "video_url": "https://x.supabase.co/storage/v1/object/public/klipr-renders/b.mp4", "created_at": old, "posted_at": old},
+            {"id": 3, "status": "scheduled", "video_url": "https://x.supabase.co/storage/v1/object/public/klipr-renders/c.mp4", "created_at": old, "posted_at": old},
+            {"id": 4, "status": "posted", "video_url": "https://x.supabase.co/storage/v1/object/public/klipr-renders/d.mp4", "created_at": recent, "posted_at": recent},
+            {"id": 5, "status": "posted", "video_url": None, "created_at": old, "posted_at": old},
+        ]
+        storage = Mock()
+        storage.from_.return_value.remove.return_value = {}
+        db.client = Mock()
+        def table(name):
+            t = Mock()
+            t.select.return_value.eq.return_value.limit.return_value.execute.return_value.data = rows
+            t.update.return_value.eq.return_value.execute.return_value.data = [{"id":1}]
+            return t
+        db.client.table.side_effect = table
+        db.client.storage = storage
+        db.update_draft = Mock(return_value={"id":1})
+        res = db.cleanup_old_render_storage(retention_days=14)
+        self.assertEqual(res["deleted"], 1)
+        storage.from_.return_value.remove.assert_called_once_with(["a.mp4"])
+        db.update_draft.assert_called_once()
+
+    def test_v2_hard_failures_blocks_repetition_and_logic_flip(self):
+        fact_packet = {"claims":[{"fact_id":"c1","statement":"APPLE was tested in a non-magnetic setting using a wooden bullock cart."}],"allowed_quantities":[150]}
+        pkg = {
+            "script":"एक ही लाइन। एक ही लाइन। सैटेलाइट टेस्ट हुआ। बिना चुंबकीय असर वाले उपकरण लाए। लकड़ी की गाड़ी आई। एक सौ पचास का खर्च।",
+            "scenes":[
+                {"text":"एक ही लाइन।","claim_ids":["c1"],"visual_prompt":"real village road","motion":"slow_zoom_in","sfx_cue":"whoosh"},
+                {"text":"एक ही लाइन।","claim_ids":["c1"],"visual_prompt":"real field","motion":"slow_zoom_out","sfx_cue":"pulse"},
+                {"text":"सैटेलाइट टेस्ट हुआ।","claim_ids":["c1"],"visual_prompt":"real lab","motion":"pan_left","sfx_cue":"riser"},
+                {"text":"बिना चुंबकीय असर वाले उपकरण लाए।","claim_ids":["c1"],"visual_prompt":"real cart","motion":"pan_right","sfx_cue":"boom"},
+                {"text":"लकड़ी की गाड़ी आई।","claim_ids":["c1"],"visual_prompt":"real bullock cart","motion":"static","sfx_cue":"chime"},
+                {"text":"एक सौ पचास का खर्च।","claim_ids":["c1"],"visual_prompt":"real payment","motion":"tilt_up","sfx_cue":"whoosh"},
+            ]
+        }
+        failures = llm.v2_hard_failures(pkg, fact_packet)
+        joined = " | ".join(failures)
+        self.assertIn("adjacent scene lines repeat", joined)
+        self.assertIn("non-magnetic setting miswritten as non-magnetic equipment", joined)
+        self.assertIn("डेढ़ सौ", joined)
 
 
 if __name__ == "__main__":

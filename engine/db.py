@@ -23,7 +23,7 @@ log = logging.getLogger("klipr.db")
 DEFAULT_SETTINGS: dict[str, Any] = {
     "id": 1,
     "mode": "autopilot",
-    "daily_limit": 8,
+    "daily_limit": 3,
     "auto_publish": True,
     "v2_auto_publish": False,
     "posting_slots": ["00:00", "03:00", "06:00", "09:00", "12:00", "15:00", "18:00", "21:00"],
@@ -421,7 +421,16 @@ class Database:
         return int(response.count or 0)
 
     def daily_limit(self) -> int:
-        return max(1, min(8, self.cfg.daily_video_limit, int(self.get_settings().get("daily_limit") or 8)))
+        # Free-tier safe cap: Cloudflare Workers AI 10k neurons/day and Groq 100 RPD.
+        # Default 3 videos/day; DB setting can lower/raise but never above safe max.
+        safe_max = 3
+        raw = self.get_settings().get("daily_limit")
+        try:
+            db_limit = int(raw if raw is not None else safe_max)
+        except Exception:
+            db_limit = safe_max
+        cfg_limit = int(getattr(self.cfg, "daily_video_limit", safe_max) or safe_max)
+        return max(1, min(safe_max, db_limit, cfg_limit))
 
     def claim_idea(self, idea_id: int, job_id: str) -> bool:
         return self.client.rpc("claim_studio_idea", {
@@ -567,6 +576,88 @@ class Database:
         if isinstance(result, dict):
             return str(result.get("signedURL") or result.get("signedUrl") or "")
         return str(result)
+
+    def cleanup_old_render_storage(self, retention_days: int = 14, limit: int = 50) -> dict[str, Any]:
+        """Delete old rendered MP4s from Supabase Storage only.
+
+        Safety rules:
+        - only drafts with status == 'posted'
+        - only when posted_at/published_at/created_at is older than retention_days
+        - never deletes DB rows/scripts/tags/YouTube stats
+        - only clears video_url or marks storage_cleaned_at
+        """
+        cutoff = (utc_now() - timedelta(days=max(1, int(retention_days)))).isoformat()
+        result = {"checked": 0, "deleted": 0, "skipped": 0, "cutoff": cutoff}
+        try:
+            rows = (
+                self.client.table("drafts")
+                .select("id,status,video_url,created_at,posted_at,published_at,storage_cleaned_at")
+                .eq("status", "posted")
+                .limit(max(1, min(200, int(limit))))
+                .execute()
+                .data
+                or []
+            )
+        except Exception:
+            # schema-safe fallback when storage_cleaned_at column doesn't exist
+            rows = (
+                self.client.table("drafts")
+                .select("id,status,video_url,created_at,posted_at,published_at")
+                .eq("status", "posted")
+                .limit(max(1, min(200, int(limit))))
+                .execute()
+                .data
+                or []
+            )
+        for row in rows:
+            result["checked"] += 1
+            if not isinstance(row, dict):
+                result["skipped"] += 1
+                continue
+            if str(row.get("status") or "").lower() != "posted":
+                result["skipped"] += 1
+                continue
+            if row.get("storage_cleaned_at"):
+                result["skipped"] += 1
+                continue
+            ts = row.get("posted_at") or row.get("published_at") or row.get("created_at")
+            try:
+                when = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+            except Exception:
+                result["skipped"] += 1
+                continue
+            if when > (utc_now() - timedelta(days=max(1, int(retention_days)))):
+                result["skipped"] += 1
+                continue
+            video_url = str(row.get("video_url") or "").strip()
+            if not video_url or DRAFT_BUCKET not in video_url or ".mp4" not in video_url.lower():
+                result["skipped"] += 1
+                continue
+            # extract object path after bucket name
+            marker = f"/{DRAFT_BUCKET}/"
+            object_path = video_url.split(marker, 1)[-1].split("?", 1)[0].lstrip("/")
+            if not object_path:
+                result["skipped"] += 1
+                continue
+            try:
+                self.client.storage.from_(DRAFT_BUCKET).remove([object_path])
+            except Exception as exc:
+                log.warning("Storage cleanup remove failed for draft %s: %s", row.get("id"), exc)
+                result["skipped"] += 1
+                continue
+            patch = {"video_url": None}
+            try:
+                self.update_draft(int(row["id"]), {**patch, "storage_cleaned_at": utc_now().isoformat()})
+            except Exception:
+                # schema-safe fallback: clear video_url only
+                try:
+                    self.update_draft(int(row["id"]), patch)
+                except Exception as exc:
+                    log.warning("Storage cleanup DB update failed for draft %s: %s", row.get("id"), exc)
+                    result["skipped"] += 1
+                    continue
+            result["deleted"] += 1
+        return result
 
 
 def next_posting_slot(slots: list[str], from_now=None) -> str:

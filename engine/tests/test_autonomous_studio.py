@@ -25,7 +25,10 @@ class AutonomousStudioTests(unittest.TestCase):
         self.assertEqual((cfg.autopilot_min_score, cfg.autopilot_interval_hours, cfg.daily_video_limit), (60, 2.5, 8))
         db = Database.__new__(Database); db.cfg = replace(CFG, daily_video_limit=8)
         db.get_settings = Mock(return_value={"daily_limit":7})
-        self.assertEqual(db.daily_limit(), 7)
+        # Free-tier safety cap: DB/config may request more, but daily cap never exceeds 3.
+        self.assertEqual(db.daily_limit(), 3)
+        db.get_settings = Mock(return_value={"daily_limit":2})
+        self.assertEqual(db.daily_limit(), 2)
 
     def test_queue_runs_before_scout(self):
         service = Mock()

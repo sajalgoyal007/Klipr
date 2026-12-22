@@ -178,18 +178,37 @@ class StudioService:
         return result
 
 
+def _is_quota_error(exc: Exception) -> bool:
+    msg = str(exc or "").lower()
+    return "429" in msg or "quota" in msg or "rate limit" in msg or "too many requests" in msg
+
+
 def run_autopilot_cycle(service: StudioService, lock: threading.Lock, min_score: int) -> dict[str, Any]:
     if not lock.acquire(blocking=False):
         return {"status": "busy"}
     try:
+        # Once per autopilot cycle: safe storage retention cleanup.
+        cleanup = {"checked": 0, "deleted": 0, "skipped": 0}
+        try:
+            from db import Database
+            cleanup = Database().cleanup_old_render_storage(retention_days=14)
+        except Exception as exc:
+            log.warning("Storage retention cleanup skipped: %s", exc)
+            cleanup = {"checked": 0, "deleted": 0, "skipped": 0, "error": str(exc)[:200]}
+
         produce_result = service.produce(min_score=min_score)
         scout_result = {"count": 0}
         if produce_result.get("status") in {"idle", "below_threshold", "skipped"}:
             scout_result = service.scout()
             produce_result = service.produce(min_score=min_score)
-        return {"status": "ok", "scout": {"count": scout_result.get("count", 0)}, "produce": produce_result}
+        # Spacing between runs: avoid back-to-back provider bursts on free tier.
+        if produce_result.get("status") in {"ok"}:
+            time.sleep(min(300, max(0, int(os.getenv("AUTOPILOT_RUN_SPACING_SECONDS", "120")))))
+        return {"status": "ok", "scout": {"count": scout_result.get("count", 0)}, "produce": produce_result, "storage_cleanup": cleanup}
     except Exception as exc:
         log.exception("Autopilot cycle failed")
+        if _is_quota_error(exc):
+            return {"status": "quota_skipped", "error": str(exc)[:300], "retryable": True}
         return {"status": "error", "error": str(exc)}
     finally:
         lock.release()

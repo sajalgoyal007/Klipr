@@ -3555,9 +3555,11 @@ NON-NEGOTIABLE STORY RULES:
 - If the fact packet includes a surprising concrete cost/quantity (only from allowed_quantities), end on that punchline in the final shot. Never invent any number.
 - Write the way people actually talk in North India (bolchal). Simple, direct, speakable Devanagari Hindi only. No romanized Hindi, no English narration, no invented idioms or gibberish.
 - Preferred spoken examples (use only where natural — never force all of them): "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला".
-- BANNED stiff/newsreader phrases (never use): "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया".
+- BANNED stiff/newsreader/cliché phrases (never use): "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया", "हवाई जहाज जैसी तकनीक", "उपग्रह", "परीक्षण", "अनूठा". Use simple बोलचाल words instead (सैटेलाइट, टेस्ट, अलग/अजीब).
+- Never repeat the same phrase or sentence in adjacent lines/scenes. Each line must add a new fact, action, or consequence.
 - Every factual beat must cite approved claim IDs from the supplied fact packet in that scene's "claim_ids" field. Use only those IDs. Faithful spoken Hindi paraphrases of an approved claim are allowed when they preserve exact factual meaning; inventing new mechanisms, entities, quantities or causal claims is not.
-- For "non-magnetic setting", use accurate bolchal Hindi like "जहाँ चुंबकीय असर न हो" or "चुंबकीय असर से दूर". Do NOT rewrite it as "धातु मुक्त/धातु-मुक्त" because metal-free is not the same fact as non-magnetic.
+- For "non-magnetic setting", explain plainly and accurately: the place/area had no magnetic effect (जहाँ चुंबकीय असर न हो / चुंबकीय असर से दूर). Never call the equipment/device "non-magnetic" (गलत: "बिना चुंबकीय असर वाले उपकरण"). If a wooden bullock cart is used, make the reason clear: लकड़ी की गाड़ी से आसपास चुंबकीय असर/धातु की दिक्कत नहीं आई.
+- When quantity 150 is allowed, write it as spoken Hindi "डेढ़ सौ" (not "एक सौ पचास" / "150 रुपये" wording unless packet requires exact form). Never invent any number.
 - ZERO invented numbers, percentages, multipliers, dates or quotes. Only quantities from the fact packet's allowed_quantities may appear, in digits or Hindi words. Never attribute a quote that is not in the fact packet.
 - One filmable illustration prompt per shot in "visual_prompt": real people, real places, real light, one clear action. No charts, no graphs, no dashboards, no UI, no text, no cards, no logos, no watermarks, no captions, no infographics.
 
@@ -3607,7 +3609,7 @@ Return STRICT JSON:
 
 A perfect review totals 100. Be conservative: 25/25 grounding is reserved for a script with zero unsupported quantities and zero uncited factual beats.
 Set has_unsupported_number_or_fact=true if any number/date/percentage/multiplier/rupee amount/quoted fact appears without exact support in fact_packet.allowed_quantities or approved claims.
-Style rules: penalize stiff phrases like "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया". Do not penalize faithful conversational Hindi paraphrases that preserve the exact factual meaning of a cited claim ID. But do flag inaccurate paraphrases that change meaning (for example, "non-magnetic setting" must NOT become "धातु मुक्त/धातु-मुक्त"; accurate bolchal wording is "जहाँ चुंबकीय असर न हो" or "चुंबकीय असर से दूर"). Flag new entities, mechanisms, quantities, dates or causal claims. Reward natural spoken words like "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला" when context fits. If the fact packet includes a surprising concrete allowed quantity/cost and the script misses that punchline, mark payoff weak/repairable."""
+Style rules: penalize stiff/cliché phrases like "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया", "हवाई जहाज जैसी तकनीक", "उपग्रह", "परीक्षण", "अनूठा". Do not penalize faithful conversational Hindi paraphrases that preserve the exact factual meaning of a cited claim ID. But do flag inaccurate paraphrases that change meaning (for example, "non-magnetic setting" must NOT become "धातु मुक्त/धातु-मुक्त" and must NOT be written as "बिना चुंबकीय असर वाले उपकरण"; accurate bolchal wording is "जहाँ चुंबकीय असर न हो" / "चुंबकीय असर से दूर", and wooden cart reason should be plain: लकड़ी की गाड़ी से चुंबकीय असर/धातु की दिक्कत नहीं आई). Flag repeated same phrase in adjacent lines, new entities, mechanisms, quantities, dates or causal claims. Reward natural spoken words like "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला" when context fits. If 150 is an allowed quantity, prefer spoken "डेढ़ सौ" over "एक सौ पचास". If the fact packet includes a surprising concrete allowed quantity/cost and the script misses that punchline, mark payoff weak/repairable."""
 
 
 def _v2_fact_text(fact_packet: dict[str, Any]) -> str:
@@ -4165,10 +4167,20 @@ _V2_BANNED_NEWSREADER_PHRASES = (
     "शक्तिशाली रॉकेट द्वारा",
     "सफलतापूर्वक भेजा गया",
     "परिणामस्वरूप",
+    "हवाई जहाज जैसी तकनीक",
+    "उपग्रह",
+    "परीक्षण",
+    "अनूठा",
 )
 _V2_BANNED_NEWSREADER_PATTERNS = (
     re.compile(r"द्वारा\s+.{0,40}?किया\s+गया"),
 )
+_V2_NON_MAGNETIC_EQUIPMENT_PATTERNS = (
+    re.compile(r"बिना\s+चुंबकीय\s+असर\s+वाले\s+(?:उपकरण|यंत्र|मशीन|डिवाइस|एंटेना|सैटेलाइट|सिस्टम)"),
+    re.compile(r"चुंबकीय\s+असर\s+रहित\s+(?:उपकरण|यंत्र|मशीन|डिवाइस|एंटेना|सैटेलाइट|सिस्टम)"),
+    re.compile(r"गैर\s*-?\s*चुंबकीय\s+(?:उपकरण|यंत्र|मशीन|डिवाइस|एंटेना|सैटेलाइट|सिस्टम)"),
+)
+_V2_ADJACENT_REPEAT_MIN_CHARS = 18
 _V2_HINDI_NUMBER_WORDS = (
     "शून्य", "तीन", "चार", "पांच", "पाँच", "छह", "सात", "आठ", "नौ", "दस",
     "ग्यारह", "बारह", "तेरह", "चौदह", "पंद्रह", "सोलह", "सत्रह", "अठारह", "उन्नीस", "बीस",
@@ -4271,6 +4283,38 @@ def v2_hard_failures(package: dict[str, Any], fact_packet: dict[str, Any]) -> li
         if pattern.search(full_text):
             fail(f"banned newsreader pattern {pattern.pattern!r}")
 
+    for pattern in _V2_NON_MAGNETIC_EQUIPMENT_PATTERNS:
+        if pattern.search(full_text):
+            fail("non-magnetic setting miswritten as non-magnetic equipment")
+
+    allowed_quantities = fact_packet.get("allowed_quantities") if isinstance(fact_packet, dict) else None
+    if isinstance(allowed_quantities, list) and 150 in [q for q in allowed_quantities if isinstance(q, (int, float)) and not isinstance(q, bool)]:
+        if "एक सौ पचास" in full_text:
+            fail("use spoken 'डेढ़ सौ' when 150 is allowed (avoid 'एक सौ पचास')")
+
+    # Adjacent-line repetition: same normalized line or long shared phrase.
+    norm_lines = [re.sub(r"[^\w\s]", " ", t, flags=re.UNICODE).strip() for t in scene_texts if t.strip()]
+    norm_lines = [re.sub(r"\s+", " ", t).lower() for t in norm_lines]
+    for i in range(len(norm_lines) - 1):
+        a, b = norm_lines[i], norm_lines[i + 1]
+        if not a or not b:
+            continue
+        if a == b:
+            fail(f"adjacent scene lines repeat exactly (scene {i + 1}-{i + 2})")
+            break
+        # shared trailing/contained phrase of meaningful length
+        min_len = min(len(a), len(b))
+        if min_len >= _V2_ADJACENT_REPEAT_MIN_CHARS:
+            # check longest common suffix/prefix-like overlap by simple containment of a long chunk
+            chunk = a[-_V2_ADJACENT_REPEAT_MIN_CHARS:] if len(a) >= _V2_ADJACENT_REPEAT_MIN_CHARS else a
+            if len(chunk) >= _V2_ADJACENT_REPEAT_MIN_CHARS and chunk in b:
+                fail(f"adjacent scene lines repeat same phrase (scene {i + 1}-{i + 2})")
+                break
+            chunk2 = b[-_V2_ADJACENT_REPEAT_MIN_CHARS:] if len(b) >= _V2_ADJACENT_REPEAT_MIN_CHARS else b
+            if len(chunk2) >= _V2_ADJACENT_REPEAT_MIN_CHARS and chunk2 in a:
+                fail(f"adjacent scene lines repeat same phrase (scene {i + 1}-{i + 2})")
+                break
+
     hook = scene_texts[0] if scene_texts else ""
     if "क्या आप जानते हैं" in hook or "दोस्तों" in hook:
         fail("hook uses a banned generic opener")
@@ -4298,16 +4342,17 @@ _V2_WORD_REPAIR_SYSTEM_PROMPT = """You are a Hindi copy editor for Klipr.
 Return STRICT JSON only: {"texts":["...","...","...","...","...","..."]}.
 Rewrite the six supplied Devanagari Hindi scene texts so the total is 68–84 Devanagari words (target ~78, 11–14 per shot, safety margin inside 66-90). Keep the same story order, the same facts, every supported month/date/year and the opening contradiction.
 Do NOT introduce any new number, rupee amount, date, or Hindi number word (such as सौ / डेढ़ सौ) that is not listed in allowed_quantities. Trim/replace phrasing instead of expanding.
-Each text must be pure spoken bolchal Hindi only: short punchy lines, no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Avoid newsreader phrases; keep the ending as a concrete payoff."""
+Each text must be pure spoken bolchal Hindi only: short punchy lines, no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Avoid newsreader/cliché phrases; keep the ending as a concrete payoff. Never repeat the same phrase in adjacent lines. If 150 is allowed, write "डेढ़ सौ" (not "एक सौ पचास"). For non-magnetic setting, describe the place/area (जहाँ चुंबकीय असर न हो) not the equipment, and explain wooden cart plainly."""
 
 
 _V2_QA_REPAIR_SYSTEM_PROMPT = """You are a Hindi script editor for Klipr.
 Return STRICT JSON only: {"texts":["...","...","...","...","...","..."]}.
-Rewrite ONLY the six supplied Devanagari Hindi scene texts. Fix ONLY the flagged issues; preserve all passing lines and claim citations. Keep the same story order, the same approved facts, every supported month/date/year and the same visual beats. Fix broken gender agreement, weak hooks, unsupported claims, newsreader/textbook Hindi, and flat chronological endings.
+Rewrite ONLY the six supplied Devanagari Hindi scene texts. Fix ONLY the flagged issues; preserve all passing lines and claim citations. Keep the same story order, the same approved facts, every supported month/date/year and the same visual beats. Fix broken gender agreement, weak hooks, unsupported claims, newsreader/textbook Hindi, repetition, and flat chronological endings.
 Do NOT introduce any new number, rupee amount, date, or Hindi number word (such as सौ / डेढ़ सौ) that is not listed in allowed_quantities. Trim/replace phrasing instead of expanding — keep total spoken Devanagari words between 68 and 84 (safety margin inside 66-90).
 Use punchy 6–12 word lines where natural. Prefer spoken words like "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला" when context fits.
-For non-magnetic, use accurate bolchal Hindi like "जहाँ चुंबकीय असर न हो" / "चुंबकीय असर से दूर" (do NOT use "धातु मुक्त").
-BANNED: "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया".
+For non-magnetic, use accurate bolchal Hindi like "जहाँ चुंबकीय असर न हो" / "चुंबकीय असर से दूर" (do NOT use "धातु मुक्त"). Never write equipment as non-magnetic; explain the place/area and wooden cart reason plainly.
+BANNED: "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया", "हवाई जहाज जैसी तकनीक", "उपग्रह", "परीक्षण", "अनूठा".
+If 150 is allowed, use "डेढ़ सौ" not "एक सौ पचास". Never repeat the same phrase in adjacent lines.
 Each text must be pure spoken Hindi only: no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Never open with "क्या आप जानते हैं", "क्या आपने कभी सोचा है" or "दोस्तों". End with a concrete surprise/payoff using only an allowed quantity from the fact packet (never invent)."""
 
 
