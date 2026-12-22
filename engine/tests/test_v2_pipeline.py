@@ -124,7 +124,7 @@ class V2Tests(unittest.TestCase):
     def test_subjective_ending_note_does_not_block_hard_gate_pass(self):
         scene_texts = [
             "सैटेलाइट का टेस्ट हुआ सिग्नल में दिक्कत पता चला सच खुला राज आज",
-            "खुले मैदान में टीम पहुंची सिग्नल की दिक्कत का हल खोजा गया",
+            "मैदान में टीम पहुंची और रुकावट का हल खोजा गया",
             "लकड़ी की गाड़ी लाए जहां चुंबकीय असर न हो टेस्ट साफ चला",
             "सैटेलाइट का सिग्नल मिला टीम को राहत मिली काम आगे बढ़ा",
             "असल वजह समझ आई और गलत जगह की गलती पकड़ में आ गई",
@@ -293,6 +293,7 @@ class V2Tests(unittest.TestCase):
         db.count_drafts_today.return_value = 0
         db.daily_limit.return_value = 8
         db.get_idea.return_value = {"id": 1, "status": "queued"}
+        db.is_posted_topic.return_value = None
         db.get_settings.return_value = {"mode": "autopilot", "auto_publish": True}
         draft = {"id": 2, "status": "waiting_ok", "video_mode": "cinematic",
                  "tags": ["v2:pipeline=cinematic_story"]}
@@ -595,6 +596,114 @@ class V2Tests(unittest.TestCase):
         payload = drafts_table.insert.call_args_list[-1].args[0]
         self.assertIsNone(payload.get("scheduled_for"))
         self.assertNotEqual(payload.get("status"), "scheduled")
+
+    def test_posted_topic_dedup_fingerprints(self):
+        from types import SimpleNamespace
+        from db import Database, _fingerprint, _topics_collide
+
+        posted_hindi = {
+            "title": "बैलगाड़ी पर इसरो का सैटेलाइट shorts",
+            "metadata": {
+                "fact_packet": {
+                    "topic": "ISRO's APPLE Satellite and the Bullock-Cart Test",
+                    "hook_terms": ["APPLE", "bullock cart", "non magnetic", "150"],
+                }
+            },
+        }
+        apple_candidate = {
+            "title": "ISRO's APPLE Satellite and the Bullock-Cart Test",
+            "source_video_id": "isro-apple-bullock-cart_fresh_999",
+            "metadata": {"fact_packet": {"topic": "ISRO's APPLE Satellite and the Bullock-Cart Test"}},
+        }
+        fresh_candidate = {
+            "title": "Chandrayaan-3's Shiv Shakti Landing Point",
+            "source_video_id": "chandrayaan-3-shiv-shakti-point",
+            "metadata": {"fact_packet": {"topic": "Chandrayaan-3's Shiv Shakti Landing Point"}},
+        }
+        fingerprints = [_fingerprint(posted_hindi)]
+        self.assertTrue(_topics_collide(_fingerprint(apple_candidate), fingerprints[0]))
+        self.assertFalse(_topics_collide(_fingerprint(fresh_candidate), fingerprints[0]))
+
+        # Same story-bank ID or normalized title always collides, even if wording differs.
+        self.assertTrue(_topics_collide(
+            _fingerprint({"source_video_id": "isro-apple-bullock-cart_fresh_189284", "title": "Different title"}),
+            _fingerprint({"source_video_id": "isro-apple-bullock-cart", "title": "Another title"}),
+        ))
+        self.assertTrue(_topics_collide(
+            _fingerprint({"title": "Apollo Program!"}),
+            _fingerprint({"title": "apollo program"}),
+        ))
+        self.assertFalse(_topics_collide(_fingerprint(fresh_candidate), _fingerprint(apple_candidate)))
+
+        # Database.is_posted_topic consults posted drafts and completed ideas.
+        db = Database.__new__(Database)
+        def table(name):
+            if name == "drafts":
+                return SimpleNamespace(
+                    select=Mock(return_value=SimpleNamespace(
+                        eq=Mock(return_value=SimpleNamespace(limit=Mock(return_value=SimpleNamespace(
+                            execute=Mock(return_value=SimpleNamespace(data=[posted_hindi]))
+                        ))))
+                    ))
+                )
+            return SimpleNamespace(
+                select=Mock(return_value=SimpleNamespace(
+                    eq=Mock(return_value=SimpleNamespace(limit=Mock(return_value=SimpleNamespace(
+                        execute=Mock(return_value=SimpleNamespace(data=[]))
+                    ))))
+                ))
+            )
+        db.client = SimpleNamespace(table=Mock(side_effect=table))
+        self.assertIsNotNone(db.is_posted_topic(apple_candidate))
+        self.assertIsNone(db.is_posted_topic(fresh_candidate))
+
+    def test_produce_blocks_duplicate_posted_topic(self):
+        from api_server import StudioService
+
+        idea = {
+            "id": 638,
+            "title": "ISRO's APPLE Satellite and the Bullock-Cart Test",
+            "status": "queued",
+            "source_video_id": "isro-apple-bullock-cart",
+        }
+        db = Mock()
+        db.get_idea.return_value = idea
+        db.count_drafts_today.return_value = 0
+        db.daily_limit.return_value = 8
+        db.is_posted_topic.return_value = {"title": "बैलगाड़ी पर इसरो का सैटेलाइट shorts"}
+        with patch("db.Database", return_value=db):
+            result = StudioService().produce(638)
+        self.assertEqual(result["status"], "duplicate_topic")
+        self.assertEqual(result["reason"], "duplicate_topic_apple_already_posted")
+        db.skip_idea.assert_called_once_with(638, "duplicate_topic_apple_already_posted")
+
+    def test_adjacent_hindi_stem_repetition(self):
+        self.assertEqual(llm._v2_hindi_stem("अनोखा"), llm._v2_hindi_stem("अनोखे"))
+        lines = [
+            "तब वैज्ञानिकों ने इसका एक अनोखा जुगाड़ निकाला",
+            "इस अनोखे काम के लिए बैलगाड़ी का किराया तय हुआ",
+        ]
+        failures = llm._v2_adjacent_stem_repeats(lines)
+        self.assertTrue(any("adjacent scene lines repeat the same Hindi stem" in f for f in failures))
+        clean = [
+            "चंद्रयान तीन ने चाँद के दक्षिणी ध्रुव पर सफल लैंडिंग की",
+            "शिव शक्ति पॉइंट पर रोवर ने मिट्टी के नमूने एकत्र किए",
+        ]
+        self.assertEqual(llm._v2_adjacent_stem_repeats(clean), [])
+
+    def test_style_bible_includes_diversity_and_wardrobe(self):
+        import v2_visuals
+        with tempfile.TemporaryDirectory() as tmp:
+            name, text = v2_visuals._style_bible(
+                [{"topic": "Chandrayaan-3's Shiv Shakti Landing Point"}], Path(tmp)
+            )
+            self.assertTrue(name)
+            self.assertIn(v2_visuals._DIVERSITY, text)
+            self.assertIn("distinct varied human faces, ages, and shirt colors (no clone crowds)", text)
+            self.assertIn("never saree-like drapes on men", text)
+            saved = (Path(tmp) / "style_bible.txt").read_text(encoding="utf-8")
+            self.assertTrue(saved.startswith(name))
+            self.assertIn(v2_visuals._DIVERSITY, saved)
 
 
 if __name__ == "__main__":

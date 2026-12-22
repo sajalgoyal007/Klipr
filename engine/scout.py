@@ -356,6 +356,18 @@ def _record(
 
     hash_value = topic_hash(payload["title"], niche)
     duplicate = hash_value in seen_hashes or brain.find_duplicate(payload["title"], niche)
+    posted_collision = None
+    try:
+        candidate = {
+            "title": payload.get("title"),
+            "source_video_id": payload.get("source_video_id"),
+            "transcript": payload.get("transcript") or payload.get("summary"),
+            "metadata": payload.get("metadata") or {},
+        }
+        posted_collision = db.is_posted_topic(candidate)
+    except Exception as exc:
+        log.warning("Posted-topic dedup unavailable, failing closed: %s", exc)
+        posted_collision = {"title": "dedup_unavailable"}
     denied = is_denied_topic(
         str(payload.get("title") or ""),
         str(payload.get("summary") or payload.get("transcript") or ""),
@@ -394,6 +406,15 @@ def _record(
             **payload,
             "status": "skipped",
             "skip_reason": "Blocked by V2 denylist",
+        }
+    elif posted_collision:
+        title_low = str(payload.get("title") or "").lower()
+        apple_hit = any(key in title_low for key in ("apple", "bullock", "isro"))
+        payload = {
+            **payload,
+            "status": "skipped",
+            "skip_reason": "duplicate_topic_apple_already_posted" if apple_hit
+            else "duplicate_topic_already_posted",
         }
     elif duplicate:
         payload = {

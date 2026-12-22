@@ -37,6 +37,7 @@ def _db() -> Mock:
     db.get_settings.return_value = {}
     db.existing_source_ids.return_value = []
     db.get_queued_ideas.return_value = []
+    db.is_posted_topic.return_value = None
     return db
 
 

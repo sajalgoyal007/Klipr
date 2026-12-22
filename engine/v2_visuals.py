@@ -61,6 +61,10 @@ _REGIONAL = (
     "Authentic 1980s Indian setting and wardrobe for 1980s stories; otherwise use the story's actual era. NO foreign currency, NO US dollar bills, "
     "NO baseball caps, NO modern LED gadgets unless story demands"
 )
+_DIVERSITY = (
+    "distinct varied human faces, ages, and shirt colors (no clone crowds); "
+    "Indian men in kurta-dhoti or trousers-shirt, never saree-like drapes on men"
+)
 _HOOK_FRAME0 = (
     "Frame 0 hook: show the story's core contradiction subject immediately and "
     "literally in the first shot. If narration mentions a satellite on a bullock "
@@ -306,7 +310,7 @@ def _style_bible(shots: list[dict], workdir: Path) -> tuple[str, str]:
             name = candidate
             break
     text = (
-        f"{_STYLE_TEXT[name]}. {_EXPOSURE}. {_HARDWARE}. {_ANATOMY}. {_REGIONAL}. "
+        f"{_STYLE_TEXT[name]}. {_EXPOSURE}. {_HARDWARE}. {_ANATOMY}. {_REGIONAL}. {_DIVERSITY}. "
         f"Consistent characters, wardrobe and locations across all shots. {_LOWER_THIRD}. {_NEGATIVE}."
     )
     bible_path.write_text(f"{name}\n{text}\n", encoding="utf-8")

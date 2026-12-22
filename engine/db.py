@@ -127,6 +127,131 @@ def _normalize_row(row: dict[str, Any], *, from_idea: bool = False) -> dict[str,
     return result
 
 
+# --------------------------------------------------------------------- topic dedup
+# Posted/completed topics are fingerprinted by story-bank ID, normalized title,
+# and distinctive key entities (including Hindi/English aliases). This keeps
+# autopilot from ever re-producing a Short on an already-posted topic.
+_TOPIC_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "from", "that", "this", "into", "over", "under",
+    "about", "after", "before", "between", "during", "through", "against", "were",
+    "been", "being", "have", "has", "had", "does", "did", "will", "would", "could",
+    "should", "what", "when", "where", "which", "who", "whom", "whose", "why", "how",
+    "its", "his", "her", "their", "our", "your", "they", "them", "she", "him", "you",
+    "new", "old", "first", "last", "one", "two", "top", "most", "very", "real",
+    "story", "tales", "tale", "history", "mystery", "mysteries", "viral", "video",
+    "shorts", "india", "indian", "indias", " broke", "known", "unknown", "solved",
+    "unsolved", "explained", "reaction", "make", "made", "built", "ever", "never",
+    "can", "not", "all", "now", "out", "off", "just", "like", "more", "than", "year",
+    "years", "day", "days", "city", "town", "village", "place", "thing", "things",
+    "para", "aur", "ki", "ke", "ka", "ko", "mein", "se", "ne", "hai", "hain",
+    "था", "थी", "थे", "हुआ", "हुई", "हुए", "और", "यह", "ये", "वह", "वो", "इस", "उस",
+    "एक", "दो", "पर", "से", "तक", "लिए", "किया", "किराया", "सिर्फ", "बिल्कुल", "कैसे",
+    "कहानी", "कहानियाँ", "रहस्य", "वीडियो", "शॉर्ट्स", "भारत", "भारतीय", "साथ", "दोनों",
+})
+
+_TOPIC_ALIASES: tuple[tuple[str, str], ...] = (
+    # English <-> Hindi entity aliases covering posted/completed topics.
+    (r"\bisro\b|इसरो", "isro"),
+    (r"\bapple\b|ऐपल|एप्पल", "apple"),
+    (r"bullock[\s\-]*cart|बैलगाड़ी|बैलगाडी", "bullock_cart"),
+    (r"\bsatellite\b|सैटेलाइट|उपग्रह", "satellite"),
+    (r"\bantenna\b|एंटीना", "antenna"),
+    (r"non[\s\-]*magnetic|चुंबकीय", "magnetic"),
+    (r"\bchandrayaan\b|चंद्रयान", "chandrayaan"),
+    (r"\blonar\b|लोणार", "lonar"),
+    (r"\broopkund\b|रूपकुंड", "roopkund"),
+    (r"\bkuldhara\b|कुलधारा", "kuldhara"),
+    (r"\biron pillar\b|लोह स्तंभ|लौह स्तंभ", "iron_pillar"),
+    (r"\bdelhi\b|दिल्ली", "delhi"),
+    (r"\bdholavira\b|धोलावीरा", "dholavira"),
+    (r"\bkonark\b|कोणार्क", "konark"),
+    (r"\bchand baori\b|चाँद बाओरी|चंद बाओरी", "chand_baori"),
+)
+
+_DEVANAGARI_MATRAS = re.compile(r"[\u093e-\u094c\u094d\u093c\u0902\u0903\u094e-\u0951]")
+
+
+def _normalize_topic_id(value: Any) -> str:
+    """Collapse scout suffixes (`<bank_id>_fresh_<ts>`) to the base topic ID."""
+    text = str(value or "").strip().lower()
+    text = re.sub(r"_(?:fresh|new|v2)_\d+$", "", text)
+    return re.sub(r"[^a-z0-9]+", "-", text).strip("-")
+
+
+def _title_norm(value: Any) -> str:
+    text = str(value or "").lower()
+    text = re.sub(r"[#\[\]{}()\"',.:;!?/\\|]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def topic_concepts(value: Any) -> set[str]:
+    """Key-entity fingerprint for a title / fact-packet topic / transcript."""
+    raw = str(value or "").lower()
+    if not raw.strip():
+        return set()
+    concepts: set[str] = set()
+    for pattern, canonical in _TOPIC_ALIASES:
+        if re.search(pattern, raw):
+            concepts.add(canonical)
+            raw = re.sub(pattern, " ", raw)
+    tokens: list[str] = []
+    for token in re.findall(r"[a-z0-9]+|[\u0900-\u097f]+", raw):
+        if re.match(r"[\u0900-\u097f]", token):
+            token = _DEVANAGARI_MATRAS.sub("", token)
+        if len(token) < 3 or token.isdigit() or token in _TOPIC_STOPWORDS:
+            continue
+        tokens.append(token)
+        concepts.add(token)
+    for left, right in zip(tokens, tokens[1:]):
+        concepts.add(f"{left}_{right}")
+    return concepts
+
+
+def _topics_collide(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Compare story-bank ID, normalized title and key entities."""
+    id_a, id_b = a.get("id") or "", b.get("id") or ""
+    if id_a and id_a == id_b:
+        return True
+    title_a, title_b = _title_norm(a.get("title")), _title_norm(b.get("title"))
+    if title_a and title_a == title_b:
+        return True
+    concepts_a, concepts_b = a.get("concepts") or set(), b.get("concepts") or set()
+    shared = concepts_a & concepts_b
+    if not shared:
+        return False
+    # A multi-word canonical concept (e.g. bullock_cart) plus another shared
+    # entity, or two distinctive single entities, identifies the same topic.
+    multi = {c for c in shared if "_" in c}
+    if multi and len(shared) >= 2:
+        return True
+    singles = shared - multi
+    if len(singles) >= 2:
+        single_a = {c for c in concepts_a if "_" not in c}
+        single_b = {c for c in concepts_b if "_" not in c}
+        denom = max(1, len(single_a | single_b))
+        if len(singles) / denom >= 0.3:
+            return True
+    return False
+
+
+def _fingerprint(row: dict[str, Any]) -> dict[str, Any]:
+    metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+    packet = metadata.get("fact_packet") if isinstance(metadata.get("fact_packet"), dict) else {}
+    parts = [
+        row.get("title"),
+        row.get("source_video_id"),
+        packet.get("topic"),
+        " ".join(str(term) for term in (packet.get("hook_terms") or [])),
+    ]
+    if not packet and row.get("transcript"):
+        parts.append(str(row["transcript"])[:500])
+    return {
+        "id": _normalize_topic_id(row.get("source_video_id")),
+        "title": _title_norm(row.get("title")),
+        "concepts": topic_concepts(" ".join(str(p or "") for p in parts)),
+    }
+
+
 class Database:
     """Small repository layer over the four Klipr tables + storage."""
 
@@ -235,6 +360,82 @@ class Database:
             )
             found.update(row["source_video_id"] for row in rows)
         return found
+
+    def posted_topic_fingerprints(self) -> list[dict[str, Any]]:
+        """Fingerprints of ALL posted drafts and completed ideas.
+
+        Posted draft rows are included directly (their Hindi titles are often
+        different from the English idea title), and their linked idea rows are
+        included too so story-bank IDs and fact-packet entities are checked.
+        """
+        posted = (
+            self.client.table("drafts")
+            .select("id,idea_id,title,metadata,script,tags")
+            .eq("status", "posted")
+            .limit(500)
+            .execute()
+            .data
+            or []
+        )
+        completed = (
+            self.client.table("viral_ideas")
+            .select("id,source_video_id,title,transcript,metadata")
+            .eq("status", "completed")
+            .limit(2000)
+            .execute()
+            .data
+            or []
+        )
+        seen_ids = {row.get("id") for row in completed}
+        linked_ids = [
+            int(row["idea_id"])
+            for row in posted
+            if row.get("idea_id") and int(row["idea_id"]) not in seen_ids
+        ]
+        if linked_ids:
+            linked = (
+                self.client.table("viral_ideas")
+                .select("id,source_video_id,title,transcript,metadata")
+                .in_("id", linked_ids)
+                .limit(500)
+                .execute()
+                .data
+                or []
+            )
+            completed.extend(linked)
+
+        fingerprints: list[dict[str, Any]] = []
+        for row in posted:
+            normalized = _normalize_row(row)
+            metadata = normalized.get("metadata") if isinstance(normalized.get("metadata"), dict) else {}
+            packet = metadata.get("fact_packet") if isinstance(metadata.get("fact_packet"), dict) else {}
+            parts = [
+                normalized.get("title"),
+                packet.get("topic"),
+                " ".join(str(term) for term in (packet.get("hook_terms") or [])),
+            ]
+            fingerprints.append({
+                "id": "",
+                "title": _title_norm(normalized.get("title")),
+                "concepts": topic_concepts(" ".join(str(p or "") for p in parts)),
+            })
+        for row in completed:
+            fingerprints.append(_fingerprint(_normalize_row(row, from_idea=True)))
+        return fingerprints
+
+    def is_posted_topic(
+        self,
+        candidate: dict[str, Any] | str,
+        fingerprints: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any] | None:
+        """Return the colliding posted/completed topic, or None when fresh."""
+        target = _fingerprint(candidate if isinstance(candidate, dict) else {"title": candidate})
+        if not target["id"] and not target["title"] and not target["concepts"]:
+            return None
+        for existing in (fingerprints if fingerprints is not None else self.posted_topic_fingerprints()):
+            if _topics_collide(target, existing):
+                return existing
+        return None
 
     def insert_idea(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         """Insert an idea, degrading safely on databases missing V2 columns.

@@ -3556,7 +3556,7 @@ NON-NEGOTIABLE STORY RULES:
 - Write the way people actually talk in North India (bolchal). Simple, direct, speakable Devanagari Hindi only. No romanized Hindi, no English narration, no invented idioms or gibberish.
 - Preferred spoken examples (use only where natural — never force all of them): "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला".
 - BANNED stiff/newsreader/cliché phrases (never use): "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया", "हवाई जहाज जैसी तकनीक", "उपग्रह", "परीक्षण", "अनूठा". Use simple बोलचाल words instead (सैटेलाइट, टेस्ट, अलग/अजीब).
-- Never repeat the same phrase or sentence in adjacent lines/scenes. Each line must add a new fact, action, or consequence.
+- Never repeat the same phrase, sentence, or inflected form of a descriptive word (such as अनोखा / अनोखे) in adjacent lines/scenes. Each line must add a new fact, action, or consequence.
 - Every factual beat must cite approved claim IDs from the supplied fact packet in that scene's "claim_ids" field. Use only those IDs. Faithful spoken Hindi paraphrases of an approved claim are allowed when they preserve exact factual meaning; inventing new mechanisms, entities, quantities or causal claims is not.
 - For "non-magnetic setting", explain plainly and accurately: the place/area had no magnetic effect (जहाँ चुंबकीय असर न हो / चुंबकीय असर से दूर). Never call the equipment/device "non-magnetic" (गलत: "बिना चुंबकीय असर वाले उपकरण"). If a wooden bullock cart is used, make the reason clear: लकड़ी की गाड़ी से आसपास चुंबकीय असर/धातु की दिक्कत नहीं आई.
 - When quantity 150 is allowed, write it as spoken Hindi "डेढ़ सौ" (not "एक सौ पचास" / "150 रुपये" wording unless packet requires exact form). Never invent any number.
@@ -4183,6 +4183,80 @@ _V2_NON_MAGNETIC_EQUIPMENT_PATTERNS = (
     re.compile(r"गैर\s*-?\s*चुंबकीय\s+(?:उपकरण|यंत्र|मशीन|डिवाइस|एंटेना|सैटेलाइट|सिस्टम)"),
 )
 _V2_ADJACENT_REPEAT_MIN_CHARS = 18
+_V2_HINDI_MATRAS = re.compile(r"[\u093e-\u094c\u094d\u093c\u0902\u0903\u094e-\u0951]")
+# Function-word / generic stems that legitimately recur in adjacent lines.
+_V2_STEM_STOPWORDS = frozenset({
+    "यह", "इस", "उस", "जो", "का", "के", "की", "कौन", "कैस", "कहाँ", "कब", "ही", "भी",
+    "तो", "और", "या", "पर", "में", "से", "को", "ने", "वाल", "लिए", "कर", "हुआ", "हुई",
+    "हुए", "था", "थी", "थे", "है", "हैं", "ना", "नहीं", "एक", "दो", "दोन", "दिन", "रात",
+    "बाद", "पहल", "जब", "तब", "जिस", "सिर्फ", "बिल्कुल", "इसे", "उसे", "इन", "उन",
+    "अपन", "सभी", "कोई", "कुछ", "किसी", "बना", "दिया", "लिया", "आया", "गया", "चल",
+    "रह", "हो", "होग", "लेकिन", "क्योंकि", "इसलिए", "जैस", "जहाँ", "साथ", "बीच",
+    "ऊपर", "नीचे", "आगे", "पीछे", "भीतर", "बाहर", "पूर", "नय", "पुरान", "छोट", "बड़",
+    "साधारण", "विशेष", "खास", "तय", "रख", "मिल", "चाहिए", "रुपय", "पैस", "किराया",
+    "دो", "भारत", "भारतीय", "शॉर्ट्स", "कहानी", "रहस्य",
+})
+# Descriptive roots that should never be reused in back-to-back lines.
+_V2_REPETITION_PRONE_STEMS = frozenset({
+    "अनोख", "अलग", "साधारण", "अजीब", "चमत्कार", "जुगाड़", "जुगाड", "दिक्कत",
+    "रहस्य", "सवाल", "जवाब", "मशीन", "उपकरण", "तरीक", "रास्त", "परेशान",
+})
+
+
+def _v2_hindi_stem(token: str) -> str:
+    """Strip Devanagari vowel signs/matras to a consonant stem (अनोखा/अनोखे → अनख)."""
+    text = re.sub(r"[^\u0900-\u097f]", "", str(token or "")).lower()
+    if not text:
+        return ""
+    return _V2_HINDI_MATRAS.sub("", text)
+
+
+def _v2_adjacent_stem_repeats(scene_texts: list[str]) -> list[str]:
+    """Catch adjacent-line repetition across Hindi inflections (e.g. अनोखा → अनोखे)."""
+    failures: list[str] = []
+    lines: list[list[tuple[str, str]]] = []
+    stop_stems = {_v2_hindi_stem(word) for word in _V2_STEM_STOPWORDS}
+    for text in scene_texts:
+        pairs: list[tuple[str, str]] = []
+        for token in str(text or "").split():
+            stem = _v2_hindi_stem(token)
+            if len(stem) >= 3 and stem not in stop_stems:
+                surface = re.sub(r"[^\u0900-\u097f]", "", token).lower()
+                pairs.append((stem, surface))
+        lines.append(pairs)
+    for i in range(len(lines) - 1):
+        first, second = lines[i], lines[i + 1]
+        if not first or not second:
+            continue
+        forms_a: dict[str, set[str]] = {}
+        forms_b: dict[str, set[str]] = {}
+        for stem, surface in first:
+            forms_a.setdefault(stem, set()).add(surface)
+        for stem, surface in second:
+            forms_b.setdefault(stem, set()).add(surface)
+        shared = set(forms_a) & set(forms_b)
+        inflected = sorted(stem for stem in shared if forms_a[stem] != forms_b[stem])
+        prone_stems = {_v2_hindi_stem(word) for word in _V2_REPETITION_PRONE_STEMS}
+        prone = sorted(
+            stem for stem in shared
+            if stem in prone_stems and forms_a[stem] != forms_b[stem]
+        )
+        flagged = sorted(set(inflected) | set(prone))
+        if flagged:
+            failures.append(
+                f"adjacent scene lines repeat the same Hindi stem ({', '.join(flagged)}) "
+                f"(scene {i + 1}-{i + 2})"
+            )
+            continue
+        stems_a = [stem for stem, _ in first]
+        stems_b = [stem for stem, _ in second]
+        for j in range(len(stems_a) - 1):
+            if any(stems_a[j : j + 2] == stems_b[k : k + 2] for k in range(len(stems_b) - 1)):
+                failures.append(
+                    f"adjacent scene lines repeat the same stem phrase (scene {i + 1}-{i + 2})"
+                )
+                break
+    return failures
 _V2_HINDI_NUMBER_WORDS = (
     "शून्य", "तीन", "चार", "पांच", "पाँच", "छह", "सात", "आठ", "नौ", "दस",
     "ग्यारह", "बारह", "तेरह", "चौदह", "पंद्रह", "सोलह", "सत्रह", "अठारह", "उन्नीस", "बीस",
@@ -4316,6 +4390,8 @@ def v2_hard_failures(package: dict[str, Any], fact_packet: dict[str, Any]) -> li
             if len(chunk2) >= _V2_ADJACENT_REPEAT_MIN_CHARS and chunk2 in a:
                 fail(f"adjacent scene lines repeat same phrase (scene {i + 1}-{i + 2})")
                 break
+    for reason in _v2_adjacent_stem_repeats(scene_texts):
+        fail(reason)
 
     hook = scene_texts[0] if scene_texts else ""
     if "क्या आप जानते हैं" in hook or "दोस्तों" in hook:

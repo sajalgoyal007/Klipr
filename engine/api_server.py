@@ -149,6 +149,23 @@ class StudioService:
             raise LookupError("Idea not found")
         if idea.get("status") != "queued":
             raise ValueError("Idea must be queued before production")
+        # Final dedup gate: never produce a Short on an already-posted topic,
+        # even when an explicit idea_id is supplied or an old queued row lingers.
+        try:
+            collision = db.is_posted_topic(idea)
+        except Exception as exc:
+            log.warning("Posted-topic dedup unavailable, blocking produce: %s", exc)
+            return {"status": "duplicate_topic", "idea_id": idea_id, "reason": "dedup_unavailable"}
+        if collision:
+            title_low = str(idea.get("title") or "").lower()
+            apple_hit = any(key in title_low for key in ("apple", "bullock", "isro"))
+            reason = "duplicate_topic_apple_already_posted" if apple_hit else "duplicate_topic_already_posted"
+            db.skip_idea(idea_id, reason)
+            log.info("Produce blocked for idea %s: %s", idea_id, reason)
+            return {
+                "status": "duplicate_topic", "idea_id": idea_id,
+                "reason": reason, "matched_topic": collision.get("title"),
+            }
         draft = Producer(db=db).run(idea_id)
         if not draft:
             return {"status": "skipped", "idea_id": idea_id, "draft_status": None, "mp4_path": None}
@@ -198,7 +215,7 @@ def run_autopilot_cycle(service: StudioService, lock: threading.Lock, min_score:
 
         produce_result = service.produce(min_score=min_score)
         scout_result = {"count": 0}
-        if produce_result.get("status") in {"idle", "below_threshold", "skipped"}:
+        if produce_result.get("status") in {"idle", "below_threshold", "skipped", "duplicate_topic"}:
             scout_result = service.scout()
             produce_result = service.produce(min_score=min_score)
         # Spacing between runs: avoid back-to-back provider bursts on free tier.
