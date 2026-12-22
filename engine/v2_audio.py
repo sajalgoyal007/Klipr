@@ -773,7 +773,10 @@ def _write_stems(
             bed = array("h")
             for index in range(start, stop):
                 t = index / float(SAMPLE_RATE)
-                fade = min(1.0, t / 1.2, max(0.0, (total - t) / 1.5))
+                # Subtle fade-out on music bed only (never on voice stem).
+                fade_out = min(1.0, max(0.0, (total - t) / 0.35))
+                fade_in = min(1.0, t / 0.8)
+                fade = min(fade_in, fade_out)
                 tremolo = 0.72 + 0.28 * math.sin(2 * math.pi * 0.07 * t)
                 value = (
                     0.30 * math.sin(2 * math.pi * 110.0 * t)
@@ -786,6 +789,56 @@ def _write_stems(
     return music_path, fx_path
 
 
+def _prepare_padded_voice(
+    vo_path: Path, workdir: Path, config: Config, words: list[dict] | None = None,
+) -> tuple[Path, float]:
+    """Trim only excess silence (>150ms) and append 0.45s clean trailing silence.
+
+    Never clips the real TTS tail: we only remove long leading/trailing silence and
+    then pad with clean room so the final syllable can breathe.
+    """
+    workdir.mkdir(parents=True, exist_ok=True)
+    padded = workdir / "vo.wav"
+    leading = workdir / "vo_leading.wav"
+    raw_duration = probe_duration(vo_path, config)
+    trim_start = "silenceremove=start_periods=1:start_duration=0:start_threshold=-60dB:start_silence=0.15"
+    run_command([
+        config.ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(vo_path), "-af", trim_start,
+        "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(leading),
+    ], cwd=workdir, timeout=120)
+    leading_duration = probe_duration(leading, config)
+    leading_removed = max(0.0, raw_duration - leading_duration)
+    command = [
+        config.ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(leading),
+        "-af",
+        (
+            # Trim ONLY the two ends: a positive end-period setting would end
+            # audio at the first internal silence and cut narration mid-clip.
+            # Reverse, trim the new start (old tail), reverse back, then pad.
+            f"areverse,{trim_start},areverse,apad=pad_dur=0.45"
+        ),
+        "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le",
+        str(padded),
+    ]
+    run_command(command, cwd=workdir, timeout=120)
+    if not padded.exists() or padded.stat().st_size < 1000:
+        raise RuntimeError("V2 padded voice is missing or empty")
+    dur = probe_duration(padded, config)
+    if dur <= 0:
+        raise RuntimeError("V2 padded voice duration is unreadable")
+    # Alignment was measured before trimming. Keep captions and scene cuts on
+    # the same timeline as the trimmed voice; internal pauses stay untouched.
+    for word in words or []:
+        for key in ("start", "end"):
+            word[key] = max(0.0, float(word[key]) - leading_removed)
+    leading.unlink(missing_ok=True)
+    log.info("V2 VO ffprobe: raw_duration=%.6f vo_duration=%.6f leading_removed=%.6f trailing_pad=0.45",
+             raw_duration, dur, leading_removed)
+    return padded, dur
+
+
 def build_audio_mix(
     vo_path: Path,
     words: list[dict],
@@ -795,10 +848,8 @@ def build_audio_mix(
 ) -> Path:
     """Mix dry VO, ducked ambient bed and sparse SFX into ``audio_mix.wav``."""
     workdir.mkdir(parents=True, exist_ok=True)
-    duration = probe_duration(vo_path, config)
-    if words:
-        duration = max(duration, float(words[-1].get("end") or 0))
-    total = round(max(6.0, min(58.0, duration + 0.40)), 3)
+    padded_vo, vo_duration = _prepare_padded_voice(vo_path, workdir, config, words)
+    total = vo_duration
     music_path, fx_path = _write_stems(workdir, total, words or [], cues or [])
     destination = workdir / "audio_mix.wav"
 
@@ -807,23 +858,23 @@ def build_audio_mix(
         "equalizer=f=260:t=q:w=1:g=-2,"
         "equalizer=f=3200:t=q:w=1:g=2,"
         "acompressor=threshold=0.10:ratio=3:attack=8:release=100:makeup=1.6,"
-        f"atrim=duration={total:.3f},aresample=48000,asplit=2[vo][sidechain]"
+        "aresample=48000,asplit=2[vo][sidechain]"
     )
-    bed_filter = f"[1:a]atrim=duration={total:.3f},volume=-14dB,aresample=48000[bed]"
-    fx_filter = f"[2:a]atrim=duration={total:.3f},volume=-8dB,aresample=48000[sfx]"
+    bed_filter = f"[1:a]volume=-14dB,aresample=48000[bed]"
+    fx_filter = f"[2:a]volume=-8dB,aresample=48000[sfx]"
     duck_filter = (
         "[bed][sidechain]sidechaincompress=threshold=0.03:ratio=6:attack=12:release=240[ducked]"
     )
     mix_filter = (
-        "[vo][ducked][sfx]amix=inputs=3:normalize=0,"
+        "[vo][ducked][sfx]amix=inputs=3:duration=first:normalize=0,"
         "dynaudnorm=f=150:g=11:p=0.90,"
-        "alimiter=limit=0.84:level=disabled,"
+        "alimiter=limit=0.84:level=disabled:latency=1,"
         "aresample=48000[aout]"
     )
     command = [
         config.ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
         "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1",
-        "-i", str(vo_path), "-i", str(music_path), "-i", str(fx_path),
+        "-i", str(padded_vo), "-i", str(music_path), "-i", str(fx_path),
         "-filter_complex", ";".join(
             (voice_filter, bed_filter, fx_filter, duck_filter, mix_filter)
         ),
@@ -838,7 +889,7 @@ def build_audio_mix(
             pass
     if not destination.exists() or destination.stat().st_size < 10_000:
         raise RuntimeError("FFmpeg did not produce a usable V2 audio mix")
-    log.info("V2 audio mix ready: %.2fs, %.1f KB", total, destination.stat().st_size / 1024)
+    log.info("V2 audio mix ready: %.2fs (padded_vo=%.2fs), %.1f KB", total, vo_duration, destination.stat().st_size / 1024)
     return destination
 
 

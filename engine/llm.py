@@ -3562,6 +3562,8 @@ NON-NEGOTIABLE STORY RULES:
 - When quantity 150 is allowed, write it as spoken Hindi "डेढ़ सौ" (not "एक सौ पचास" / "150 रुपये" wording unless packet requires exact form). Never invent any number.
 - ZERO invented numbers, percentages, multipliers, dates or quotes. Only quantities from the fact packet's allowed_quantities may appear, in digits or Hindi words. Never attribute a quote that is not in the fact packet.
 - One filmable illustration prompt per shot in "visual_prompt": real people, real places, real light, one clear action. No charts, no graphs, no dashboards, no UI, no text, no cards, no logos, no watermarks, no captions, no infographics.
+- VISUAL ANATOMY/SETTING: Complete visible human heads, faces, and natural proportions; medium/wide shots showing full head-to-shoulders clearance; NO cropped heads, NO headless figures, NO deformed hands. Authentic 1980s Indian setting and wardrobe when period-appropriate; NO foreign currency, NO US dollar bills, NO baseball caps, NO modern LED gadgets unless story demands.
+- MONEY/COST VISUAL RULE: when money/cost is mentioned in narration, DO NOT describe a close-up of hands exchanging currency notes. Show the actual subject/cart/wooden platform, the object being rented/bought, or people reacting instead (prevents fake foreign bills).
 
 Return STRICT JSON with exactly this shape:
 {

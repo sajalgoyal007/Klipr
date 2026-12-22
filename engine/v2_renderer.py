@@ -10,6 +10,7 @@ from __future__ import annotations
 import gc
 import json
 import logging
+import math
 import os
 import shutil
 import tempfile
@@ -272,21 +273,29 @@ def _finalize(
     destination: Path,
     workdir: Path,
     config: Config,
+    vo_duration: float | None = None,
 ) -> None:
-    """Burn captions, mux the mixed audio and write a faststart yuv420p MP4."""
+    """Burn captions, mux the mixed audio and write a faststart yuv420p MP4.
+
+    Never truncate narration: video is padded to cover the full audio duration.
+    """
+    audio_duration = probe_duration(audio_path, config)
+    if audio_duration <= 0:
+        raise RuntimeError("V2 mixed audio duration is unreadable")
+    frames = math.ceil(max(audio_duration, vo_duration or 0) * FPS)
     command = [
         config.ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
         "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1",
         "-i", raw.name,
         "-i", str(audio_path.resolve()),
-        "-vf", "ass=captions.ass:shaping=complex",
+        "-vf", f"tpad=stop_mode=clone:stop=-1,trim=end_frame={frames},ass=captions.ass:shaping=complex",
         "-map", "0:v:0", "-map", "1:a:0",
         "-c:v", "libx264", "-threads", "1", "-preset", "superfast", "-crf", "26",
         "-maxrate", "1.8M", "-bufsize", "2.5M",
         "-x264-params", "ref=1:bframes=0:mbtree=0:rc-lookahead=0:sync-lookahead=0:sliced-threads=0",
         "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "128k", "-ar", "48000",
-        "-movflags", "+faststart", "-shortest",
+        "-movflags", "+faststart",
         str(destination.resolve()),
     ]
     run_command(command, cwd=workdir, timeout=600)
@@ -301,6 +310,7 @@ def render_v2_video(
     config: Config = CFG,
     workdir: Path | None = None,
     captions_path: Path | None = None,
+    vo_path: Path | None = None,
 ) -> dict[str, Any]:
     """Render up to six scenes into twelve beats and a captioned final video.
 
@@ -309,7 +319,7 @@ def render_v2_video(
     removed in ``finally``.
     """
     destination.parent.mkdir(parents=True, exist_ok=True)
-    duration = probe_duration(audio_path, config)
+    duration = probe_duration(vo_path or audio_path, config)
     if duration <= 0:
         raise RuntimeError("V2 render needs a readable mixed audio track")
     if len(shots) != SCENES or len(images) != SCENES or not all(Path(p).is_file() for p in images):
@@ -323,6 +333,7 @@ def render_v2_video(
         word_offset += len(str(shot.get("text") or "").split())
         boundaries.append(float(words[word_offset]["start"]) if 0 < word_offset < len(words)
                           else len(boundaries) * duration / SCENES)
+    # Final boundary must cover full audio (padded VO) so narration never gets cut.
     boundaries.append(duration)
     if any(b <= a for a, b in zip(boundaries, boundaries[1:])):
         raise RuntimeError("Scene word timings are not monotonic")
@@ -382,7 +393,7 @@ def render_v2_video(
 
         checkpoints.append(checkpoint("caption_burn_final_mux_start"))
         checkpoints.append(checkpoint("caption_burn"))
-        _finalize(raw, captions, audio_path, destination, workspace, config)
+        _finalize(raw, captions, audio_path, destination, workspace, config, duration)
         try:
             raw.unlink(missing_ok=True)
         except Exception:
@@ -393,15 +404,33 @@ def render_v2_video(
 
         if not destination.exists() or destination.stat().st_size < 50_000:
             raise RuntimeError("V2 render finished but produced an unusable MP4")
-        final_duration = probe_duration(destination, config) or round(duration, 3)
+        final_duration = probe_duration(destination, config)
+        video_duration = float(run_command([
+            config.ffprobe_bin, "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=duration", "-of", "default=nw=1:nk=1",
+            str(destination),
+        ], timeout=60).stdout.strip())
+        # Hard guard: narration must never be cut short by a shorter video bed.
+        if video_duration < duration:
+            raise RuntimeError(
+                f"V2 MP4 shorter than padded voice (video={video_duration:.6f}s, vo={duration:.6f}s)"
+            )
+        checkpoints.append(checkpoint(
+            "duration_verified",
+            video_duration=video_duration,
+            vo_duration=duration,
+            audio_duration=probe_duration(audio_path, config),
+        ))
         log.info(
-            "V2 render complete: %s clips, %.1fs, %.1f MB",
-            len(clips), final_duration, destination.stat().st_size / (1024 * 1024),
+            "V2 render complete: %s clips, %.1fs (audio %.1fs), %.1f MB",
+            len(clips), final_duration, duration, destination.stat().st_size / (1024 * 1024),
         )
         return {
             "path": destination,
             "clips": len(clips),
             "duration": round(final_duration, 3),
+            "video_duration": video_duration,
+            "vo_duration": duration,
             "size": destination.stat().st_size,
             "rss_checkpoints": checkpoints,
         }

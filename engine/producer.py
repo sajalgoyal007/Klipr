@@ -300,6 +300,8 @@ def _v2_metadata(
         "image_engine": visuals_summary,
         "clip_count": int(render_stats.get("clips") or 0),
         "duration_seconds": float(render_stats.get("duration") or 0),
+        "video_duration": render_stats.get("video_duration"),
+        "vo_duration": render_stats.get("vo_duration"),
         "file_size_bytes": int(render_stats.get("size") or 0),
         "review_required": True,
         "auto_publish": False,
@@ -576,6 +578,7 @@ class Producer:
             workdir / "reel.mp4",
             config=self.cfg,
             workdir=renderdir,
+            vo_path=workdir / "audio" / "vo.wav",
         )
         checkpoint("render_pipeline_done", idea_id=idea_id, duration=reel.get("duration"), size_bytes=reel.get("size"))
 

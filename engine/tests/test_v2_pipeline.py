@@ -445,5 +445,105 @@ class V2Tests(unittest.TestCase):
         self.assertIn("डेढ़ सौ", joined)
 
 
+
+    def test_v2_audio_pad_and_mix_no_voice_clip(self):
+        import math
+        import shutil
+        import wave
+        from array import array
+        from media import probe_duration
+        from v2_audio import build_audio_mix
+        if not shutil.which(CFG.ffmpeg_bin) or not shutil.which(CFG.ffprobe_bin):
+            self.skipTest("FFmpeg and ffprobe required")
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            vo = td / "raw.wav"
+            rate = 24000
+            samples = array("h")
+            # Real signal: leading silence, speech, internal breath/pause,
+            # quiet final syllable, trailing silence. Do not mock the duration.
+            for seconds, amplitude in ((.8, 0), (1, 9000), (.8, 0), (1, 9000), (.2, 100), (1.2, 0)):
+                samples.extend(int(amplitude * math.sin(2 * math.pi * 220 * i / rate))
+                               for i in range(round(seconds * rate)))
+            with wave.open(str(vo), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(rate)
+                wf.writeframes(samples.tobytes())
+            words = [{"start": .8, "end": 1.8, "word": "one"},
+                     {"start": 2.6, "end": 3.8, "word": "two"}]
+            out = build_audio_mix(vo, words, [], td / "mix", CFG)
+            padded = td / "mix" / "vo.wav"
+            dur = probe_duration(padded, CFG)
+            self.assertGreaterEqual(dur, 3.0 + .45)  # speech span includes internal pause
+            self.assertAlmostEqual(dur, 3.75, delta=.03)
+            self.assertAlmostEqual(words[0]["start"], .15, delta=.01)
+            self.assertAlmostEqual(probe_duration(out, CFG), dur, delta=.002)
+            with wave.open(str(padded), "rb") as wf:
+                data = array("h", wf.readframes(wf.getnframes()))
+            self.assertEqual(max(abs(x) for x in data[-round(.45 * rate):]), 0)
+            self.assertGreater(max(abs(x) for x in data[round(3.0 * rate):round(3.1 * rate)]), 50)
+
+    def test_v2_padded_voice_trims_only_ends(self):
+        import inspect, v2_audio
+        src = inspect.getsource(v2_audio._prepare_padded_voice)
+        self.assertNotIn('stop_periods', src)
+        self.assertIn('areverse', src)
+        self.assertIn('start_silence=0.15', src)
+        self.assertIn('apad=pad_dur=0.45', src)
+
+    def test_v2_renderer_finalize_no_shortest_and_extends_video(self):
+        import shutil
+        from utils import run_command
+        from media import probe_duration
+        if not shutil.which(CFG.ffmpeg_bin) or not shutil.which(CFG.ffprobe_bin):
+            self.skipTest("FFmpeg and ffprobe required")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            raw, audio, out = root / "raw.mp4", root / "audio.wav", root / "out.mp4"
+            run_command([CFG.ffmpeg_bin, "-v", "error", "-y", "-f", "lavfi", "-i",
+                         f"color=c=blue:s=96x160:r={v2_renderer.FPS}", "-t", "0.2", str(raw)])
+            run_command([CFG.ffmpeg_bin, "-v", "error", "-y", "-f", "lavfi", "-i",
+                         "sine=frequency=220:sample_rate=48000", "-t", "2.513", str(audio)])
+            captions = v2_renderer.build_ass([], root / "captions.ass", CFG)
+            with patch.object(v2_renderer, "run_command", wraps=run_command) as runner:
+                v2_renderer._finalize(raw, captions, audio, out, root, CFG)
+            command = runner.call_args.args[0]
+            self.assertNotIn("-shortest", command)
+            self.assertNotIn("-t", command)
+            video_dur = float(run_command([
+                CFG.ffprobe_bin, "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=duration", "-of", "default=nw=1:nk=1", str(out),
+            ]).stdout.strip())
+            self.assertGreaterEqual(video_dur, probe_duration(audio, CFG))
+            self.assertLess(video_dur - probe_duration(audio, CFG), 1 / v2_renderer.FPS)
+
+    def test_visual_rules_prompt_and_style_bible(self):
+        self.assertIn('NO cropped heads, NO headless figures, NO deformed hands', llm.V2_WRITER_SYSTEM_PROMPT)
+        self.assertIn('NO foreign currency, NO US dollar bills', llm.V2_WRITER_SYSTEM_PROMPT)
+        self.assertIn('DO NOT describe a close-up of hands exchanging currency notes', llm.V2_WRITER_SYSTEM_PROMPT)
+        import v2_visuals
+        self.assertIn('well-exposed warm golden dusk or clear natural daylight lighting', v2_visuals._EXPOSURE)
+        self.assertIn('NO pitch-black crushed shadows, NO muddy darkness', v2_visuals._EXPOSURE)
+        self.assertIn('Complete visible human heads', v2_visuals._ANATOMY)
+        self.assertIn('NO foreign currency, NO US dollar bills', v2_visuals._REGIONAL)
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            for kind in ('documented', 'folklore', 'mystery'):
+                folder = Path(td) / kind
+                folder.mkdir()
+                _, bible = v2_visuals._style_bible([{'kind': kind}], folder)
+                for cue in ('well-exposed warm golden dusk', 'Complete visible human heads', 'NO US dollar bills'):
+                    self.assertIn(cue, bible)
+        cart = {'visual_prompt': 'wide shot of a wooden cart with a satellite, authentic Indian road'}
+        face = {'visual_prompt': 'close-up face of the same protagonist, natural proportions'}
+        self.assertFalse(v2_visuals._should_use_reference(cart, 1))
+        self.assertTrue(v2_visuals._should_use_reference(face, 1))
+        self.assertFalse(v2_visuals._should_use_reference({'visual_prompt': 'portrait of a scientist'}, 1))
+        prompt = v2_visuals._shot_prompt(face, 1, 'style', use_reference=True)
+        self.assertIn('distinct camera angle, completely new framing and distance from previous shot', prompt)
+        self.assertNotIn('distinct camera angle', v2_visuals._shot_prompt(face, 1, 'style'))
+
+
 if __name__ == "__main__":
     unittest.main()

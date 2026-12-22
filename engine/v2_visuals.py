@@ -44,10 +44,23 @@ _CF_TIMEOUT = 90
 # Devanagari captions never fight the picture.
 _NEGATIVE = (
     "no text, no letters, no words, no typography, no UI, no interface, "
-    "no charts, no graphs, no logos, no watermark, no subtitles, no captions"
+    "no charts, no graphs, no logos, no watermark, no subtitles, no captions, "
+    "no cropped heads, no headless figures, no deformed hands, no foreign currency, "
+    "no US dollar bills, no baseball caps, no modern LED gadgets"
 )
 _LOWER_THIRD = "quiet uncluttered lower third reserved for captions"
-_EXPOSURE = "clear moody cinema lighting, well-lit readable midtones and warm amber rim light, NOT crushed dark shadows"
+_EXPOSURE = (
+    "well-exposed warm golden dusk or clear natural daylight lighting, bright readable faces and textures, "
+    "rich amber/teal contrast, NO pitch-black crushed shadows, NO muddy darkness"
+)
+_ANATOMY = (
+    "Complete visible human heads, faces, and natural proportions; medium/wide shots showing "
+    "full head-to-shoulders clearance; NO cropped heads, NO headless figures, NO deformed hands"
+)
+_REGIONAL = (
+    "Authentic 1980s Indian setting and wardrobe for 1980s stories; otherwise use the story's actual era. NO foreign currency, NO US dollar bills, "
+    "NO baseball caps, NO modern LED gadgets unless story demands"
+)
 _HOOK_FRAME0 = (
     "Frame 0 hook: show the story's core contradiction subject immediately and "
     "literally in the first shot. If narration mentions a satellite on a bullock "
@@ -61,7 +74,7 @@ _HARDWARE = (
 )
 
 _STYLE_MYSTERY = (
-    "dark cinematic Indian mystery, moody night light, deep shadows, restrained "
+    "cinematic Indian mystery, readable natural light, detailed open shadows, restrained "
     "teal and amber palette, grounded realistic Indian locations, 35mm film grain"
 )
 _STYLE_FOLKLORE = (
@@ -293,14 +306,14 @@ def _style_bible(shots: list[dict], workdir: Path) -> tuple[str, str]:
             name = candidate
             break
     text = (
-        f"{_STYLE_TEXT[name]}. {_EXPOSURE}. {_HARDWARE}. Consistent characters, "
-        f"wardrobe and locations across all shots. {_LOWER_THIRD}. {_NEGATIVE}."
+        f"{_STYLE_TEXT[name]}. {_EXPOSURE}. {_HARDWARE}. {_ANATOMY}. {_REGIONAL}. "
+        f"Consistent characters, wardrobe and locations across all shots. {_LOWER_THIRD}. {_NEGATIVE}."
     )
     bible_path.write_text(f"{name}\n{text}\n", encoding="utf-8")
     return name, text
 
 
-def _shot_prompt(shot: dict, index: int, style_text: str) -> str:
+def _shot_prompt(shot: dict, index: int, style_text: str, *, use_reference: bool = False) -> str:
     """Compose an English image prompt without leaking narration style cues."""
     base = ""
     for field in _PROMPT_FIELDS:
@@ -315,7 +328,10 @@ def _shot_prompt(shot: dict, index: int, style_text: str) -> str:
     if not base:
         base = f"Indian story scene {index + 1}, cinematic composition"
     hook = f" {_HOOK_FRAME0}" if index == 0 else ""
-    return f"{base}.{hook} {style_text}. {_LOWER_THIRD}. {_NEGATIVE}."
+    continuity = ""
+    if use_reference and index > 0:
+        continuity = " distinct camera angle, completely new framing and distance from previous shot,"
+    return f"{base}.{hook}{continuity} {style_text}. {_LOWER_THIRD}. {_NEGATIVE}."
 
 
 def _shot_seed(shot: dict, index: int) -> int:
@@ -324,6 +340,22 @@ def _shot_seed(shot: dict, index: int) -> int:
     except (TypeError, ValueError):
         value = 0
     return value if value > 0 else 6200 + index * 137
+
+
+def _should_use_reference(shot: dict, index: int) -> bool:
+    """Use Shot 1 reference only for explicit protagonist-face continuity.
+
+    Wide/object/environment shots must NOT reuse Shot 1 as reference to avoid
+    scene cloning/duplicate framing.
+    """
+    if index <= 0:
+        return False
+    text = " ".join(str(shot.get(k) or "") for k in ("visual_prompt", "image_prompt", "scene_prompt", "prompt", "visual", "caption", "text")).lower()
+    if not text:
+        return False
+    wants_face = any(k in text for k in ("same protagonist", "same character", "same face", "same person")) and any(k in text for k in ("face", "portrait"))
+    is_wide_object = any(k in text for k in ("wide shot", "wide angle", "establishing", "landscape", "object", "cart", "satellite", "vehicle", "room", "empty", "environment", "hands exchanging", "currency", "money"))
+    return wants_face and not is_wide_object
 
 
 def _generate_one(
@@ -421,10 +453,11 @@ def generate_scene_images(
 
     for index, shot in enumerate(shots):
         _checkpoint(f"plate_{index + 1}_generate_start", scene=index + 1)
-        prompt = _shot_prompt(shot, index, style_text)
+        use_reference = _should_use_reference(shot, index)
+        prompt = _shot_prompt(shot, index, style_text, use_reference=use_reference)
         reference_bytes = (
             reference_path.read_bytes()
-            if index > 0 and reference_path.exists() else None
+            if use_reference and reference_path.exists() else None
         )
         payload, model = _generate_one(
             prompt, _shot_seed(shot, index), reference_bytes, config
@@ -438,14 +471,14 @@ def generate_scene_images(
         if index == 0:
             _save_reference(image_path, reference_path)
         _checkpoint(f"plate_{index + 1}_generate_done", scene=index + 1, model=model)
-        log.info("V2 scene %s generated with %s", index + 1, model)
+        log.info("V2 scene %s generated with %s (reference=%s)", index + 1, model, use_reference)
 
     summary = (
         f"v2_visuals: {len(images)} sequential Cloudflare FLUX plates, "
         f"style={style_name}, models={','.join(sorted(set(engines)))}, "
         f"klein={engines.count('flux-2-klein-4b')}, "
         f"schnell_fallback={engines.count('flux-1-schnell')}, "
-        f"reference=448x448 from shot 1"
+        f"reference=selective_face_continuity_only"
     )
     return images, summary
 
