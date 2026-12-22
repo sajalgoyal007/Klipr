@@ -206,13 +206,17 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
     async (
       id: number,
       action: "approve" | "post_now" | "reject" | "restore",
+      options?: { confirmReviewPublish?: boolean },
     ): Promise<void> => {
       const result = await withBusy<DraftActionResponse>(
         `draft-${id}-${action}`,
         () =>
           apiFetch<DraftActionResponse>(`/api/drafts/${id}`, {
             method: "PATCH",
-            body: JSON.stringify({ action }),
+            body: JSON.stringify({
+              action,
+              ...(options?.confirmReviewPublish ? { confirmReviewPublish: true } : {}),
+            }),
           }),
         (payload) =>
           action === "post_now" && payload.published

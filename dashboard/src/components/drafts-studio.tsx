@@ -33,6 +33,7 @@ import type { Draft, DraftStatus, ViralIdea } from "@/lib/types";
 
 type DraftAction = "approve" | "post_now" | "reject" | "restore";
 type ViewMode = "pipeline" | "library";
+type DraftActionOptions = { confirmReviewPublish?: boolean };
 
 interface DraftsStudioProps {
   drafts: Draft[];
@@ -41,7 +42,7 @@ interface DraftsStudioProps {
   youtubeConnected: boolean;
   nowISO: string;
   onSave: (id: number, patch: { title?: string; tags?: string[] }) => Promise<void>;
-  onAction: (id: number, action: DraftAction) => Promise<void>;
+  onAction: (id: number, action: DraftAction, options?: DraftActionOptions) => Promise<void>;
   onRefreshViews: () => void;
   onOpenConnections: () => void;
   telemetryById: Record<number, { writer?: string; reviewer?: string; qa?: number | string; reason?: string | null }>;
@@ -234,6 +235,8 @@ function DraftCard({
   const shortsUrl = draft.youtube_video_id ? `https://www.youtube.com/shorts/${draft.youtube_video_id}` : null;
   const isPosted = draft.status === "posted";
   const isRejected = draft.status === "rejected";
+  const meta = (draft.metadata ?? {}) as Record<string, unknown>;
+  const reviewOnly = draft.status === "review" || meta.review_required === true || String(meta.review_required).toLowerCase() === "true";
   const tags = publicTags(draft.tags);
   const privacy = draft.youtube_privacy_status ?? "—";
 
@@ -377,11 +380,16 @@ function DraftCard({
               <Button
                 variant="blue"
                 loading={postBusy}
+                disabled={postBusy}
                 onClick={() => {
-                  if (window.confirm("Publish this Short to YouTube right now?")) void onAction(draft.id, "post_now");
+                  const message = reviewOnly
+                    ? "Publish this review-only Short to YouTube now?"
+                    : "Publish this Short to YouTube right now?";
+                  if (!window.confirm(message)) return;
+                  void onAction(draft.id, "post_now", reviewOnly ? { confirmReviewPublish: true } : undefined);
                 }}
               >
-                <Send className="h-3.5 w-3.5" /> Post Now
+                <Send className="h-3.5 w-3.5" /> {postBusy ? "Uploading..." : "Post Now"}
               </Button>
               <Button variant="danger" loading={rejectBusy} onClick={() => onAction(draft.id, "reject")}>
                 <X className="h-3.5 w-3.5" /> Reject
