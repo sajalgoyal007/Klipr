@@ -691,6 +691,12 @@ class V2Tests(unittest.TestCase):
         ]
         self.assertEqual(llm._v2_adjacent_stem_repeats(clean), [])
 
+        natural = [
+            "इसका मतलब था कि जीरो की जगह एक नियम बनाया गया",
+            "इसके बाद उसी नियमों को आगे के गणित में अपनाया गया",
+        ]
+        self.assertEqual(llm._v2_adjacent_stem_repeats(natural), [])
+
     def test_style_bible_includes_diversity_and_wardrobe(self):
         import v2_visuals
         with tempfile.TemporaryDirectory() as tmp:

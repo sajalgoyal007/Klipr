@@ -4194,6 +4194,7 @@ _V2_STEM_STOPWORDS = frozenset({
     "रह", "हो", "होग", "लेकिन", "क्योंकि", "इसलिए", "जैस", "जहाँ", "साथ", "बीच",
     "ऊपर", "नीचे", "आगे", "पीछे", "भीतर", "बाहर", "पूर", "नय", "पुरान", "छोट", "बड़",
     "साधारण", "विशेष", "खास", "तय", "रख", "मिल", "चाहिए", "रुपय", "पैस", "किराया",
+    "इसक", "उसक", "जिसक", "उनक", "इनक", "अपन", "जिन", "इसी", "उसी", "खुद",
     "دो", "भारत", "भारतीय", "शॉर्ट्स", "कहानी", "रहस्य",
 })
 # Descriptive roots that should never be reused in back-to-back lines.
@@ -4216,6 +4217,7 @@ def _v2_adjacent_stem_repeats(scene_texts: list[str]) -> list[str]:
     failures: list[str] = []
     lines: list[list[tuple[str, str]]] = []
     stop_stems = {_v2_hindi_stem(word) for word in _V2_STEM_STOPWORDS}
+    prone_stems = {_v2_hindi_stem(word) for word in _V2_REPETITION_PRONE_STEMS}
     for text in scene_texts:
         pairs: list[tuple[str, str]] = []
         for token in str(text or "").split():
@@ -4235,13 +4237,12 @@ def _v2_adjacent_stem_repeats(scene_texts: list[str]) -> list[str]:
         for stem, surface in second:
             forms_b.setdefault(stem, set()).add(surface)
         shared = set(forms_a) & set(forms_b)
-        inflected = sorted(stem for stem in shared if forms_a[stem] != forms_b[stem])
-        prone_stems = {_v2_hindi_stem(word) for word in _V2_REPETITION_PRONE_STEMS}
-        prone = sorted(
+        # Only repetition-prone descriptive stems are rejected across inflections;
+        # legitimate topic words (e.g. नियम / नियमों) may recur naturally.
+        flagged = sorted(
             stem for stem in shared
             if stem in prone_stems and forms_a[stem] != forms_b[stem]
         )
-        flagged = sorted(set(inflected) | set(prone))
         if flagged:
             failures.append(
                 f"adjacent scene lines repeat the same Hindi stem ({', '.join(flagged)}) "
