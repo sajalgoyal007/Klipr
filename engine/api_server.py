@@ -256,13 +256,19 @@ class StudioHandler(BaseHTTPRequestHandler):
 
     def _health_body(self, path: str) -> dict[str, Any]:
         if path == "/health":
+            v2_auto_publish = False
+            try:
+                from db import Database
+                v2_auto_publish = Database().get_settings().get("v2_auto_publish", False) is True
+            except Exception:
+                v2_auto_publish = False
             return {
                 "status": "ok",
                 "service": "klipr",
                 "pipeline": "cinematic_story_v2",
                 "revision": os.getenv("RENDER_GIT_COMMIT", ""),
                 "evidence_gate_version": 1,
-                "v2_auto_publish": False,
+                "v2_auto_publish": v2_auto_publish,
                 "busy": self.server.job_lock.locked(),
                 "job": self.server.jobs.snapshot(),
                 "next_run_at": self.server.next_run_at,

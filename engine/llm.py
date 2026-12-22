@@ -3352,7 +3352,7 @@ def _v2_status(response: Any) -> int:
 
 
 def _v2_retry_delay(response: Any, attempt: int) -> float:
-    """Honour Retry-After; fall back to a short exponential backoff."""
+    """Honour Retry-After; fall back to short backoff (3s, 8s)."""
     headers = getattr(response, "headers", None) or {}
     raw = None
     try:
@@ -3364,7 +3364,7 @@ def _v2_retry_delay(response: Any, attempt: int) -> float:
             return max(0.0, float(str(raw).strip()))
         except (TypeError, ValueError):
             pass
-    return min(30.0, 0.5 * (2 ** attempt))
+    return 3.0 if attempt <= 0 else 8.0
 
 
 def _v2_response_text(data: Any, provider: str) -> str:
@@ -4534,6 +4534,7 @@ def _v2_qa_pending() -> dict[str, Any]:
         "issues": [],
         "grounding_note": "",
         "hard_failures": [],
+        "qa_warnings": [],
         "source": "pending",
     }
 
@@ -4661,7 +4662,35 @@ def score_v2_quality(
 
     if not isinstance(data.get("hard_failures"), list):
         return _v2_qa_pending()
-    hard.extend(str(item) for item in data["hard_failures"] if item)
+
+    qa_warnings: list[str] = []
+    reviewer_hard: list[str] = []
+    subjective_re = re.compile(
+        r"(repairable\s*:|ending\b.*\b(strong|stronger|weak|flat|punch|punchy|payoff)|"
+        r"flat chronological|pacing|style|tone|wording|rewrite note|could be stronger|"
+        r"make the final|more dramatic|more engaging|more emotional)",
+        re.I,
+    )
+    safety_re = re.compile(
+        r"(unsupported|invented|fabricat|fake|hallucin|wrong number|wrong date|"
+        r"unapproved claim|missing (?:hook|fact|claim)|gender|gibberish|newsreader|"
+        r"chart|ui card|visual prompt requests forbidden)",
+        re.I,
+    )
+    for item in data["hard_failures"]:
+        text = str(item).strip()
+        if not text:
+            continue
+        low = text.lower()
+        if low.startswith("repairable:") or (subjective_re.search(text) and not safety_re.search(text)):
+            qa_warnings.append(text)
+        elif safety_re.search(text):
+            reviewer_hard.append(text)
+        else:
+            # Ambiguous reviewer note: keep as warning when the hard gate passes; do not block on style/wording.
+            qa_warnings.append(text)
+
+    hard.extend(reviewer_hard)
     breakdown = _v2_score_breakdown(data)
     total = int(sum(breakdown.values()))
     grounding = int(breakdown["factual_grounding"])
@@ -4698,7 +4727,7 @@ def score_v2_quality(
     if chart_ui_visual:
         hard.append("chart/UI/card visual prompt present")
 
-    # Deduplicate hard failures.
+    # Deduplicate hard failures/warnings.
     deduped: list[str] = []
     seen: set[str] = set()
     for item in hard:
@@ -4707,6 +4736,14 @@ def score_v2_quality(
             seen.add(s)
             deduped.append(s)
     hard = deduped
+    warn_deduped: list[str] = []
+    warn_seen: set[str] = set()
+    for item in qa_warnings:
+        s = str(item).strip()
+        if s and s not in warn_seen:
+            warn_seen.add(s)
+            warn_deduped.append(s)
+    qa_warnings = warn_deduped
 
     passed = (
         total >= 80
@@ -4726,6 +4763,8 @@ def score_v2_quality(
         reason += " Unsupported number/fact: " + "; ".join(det_unsupported_reasons[:8])
     if hard:
         reason += " Hard failures: " + "; ".join(hard[:10])
+    if qa_warnings:
+        reason += " Warnings: " + "; ".join(qa_warnings[:8])
     if total < 80:
         reason += f" Total {total}/100 is below the 80 gate."
     if grounding < 20:
@@ -4745,6 +4784,7 @@ def score_v2_quality(
         "issues": issues,
         "grounding_note": str(data.get("reason") or data.get("feedback") or ""),
         "hard_failures": hard,
+        "qa_warnings": qa_warnings,
         "source": "llm",
     }
     log.info(

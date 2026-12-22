@@ -118,6 +118,37 @@ class V2Tests(unittest.TestCase):
         self.assertEqual(verdict["status"], "qa_pending")
         self.assertFalse(verdict["passed"])
 
+    def test_subjective_ending_note_does_not_block_hard_gate_pass(self):
+        scene_text = "सैटेलाइट टेस्ट सिग्नल लॉन्च दिक्कत पता चला सच खुला राज आज"
+        package = {
+            "title": "टेस्ट #Shorts",
+            "script": " ".join([scene_text] * 6),
+            "scenes": [
+                {"text": scene_text,
+                 "visual_prompt": "cinematic field test at sunrise, real engineers",
+                 "claim_ids": ["c1"], "motion": "punch_in", "sfx_cue": "boom"}
+                for _ in range(6)
+            ],
+        }
+        fact_packet = {"facts": [{"fact_id": "c1", "statement": "approved fact", "allowed_quantities": [], "source_url": "https://example.com"}]}
+        review = {
+            "hook": 13, "incident": 13, "factual_grounding": 25,
+            "spoken_hindi_grammar": 18, "visual_potential": 8, "payoff": 10,
+            "has_unsupported_number_or_fact": False,
+            "reason": "Ending could be stronger, but facts are clean.",
+            "hard_failures": ["REPAIRABLE: Make the final 3 seconds give a punchy concrete payoff."]
+        }
+        cfg = replace(CFG, groq_api_key="g")
+        with patch.object(llm, "_groq_v2_chat", return_value=review):
+            verdict = llm.score_v2_quality(package, fact_packet, cfg)
+        self.assertTrue(verdict["passed"])
+        self.assertEqual(verdict["status"], "passed")
+        self.assertEqual(verdict["score"], 87)
+        self.assertEqual(verdict["grounding"], 25)
+        self.assertFalse(verdict["has_unsupported_number_or_fact"])
+        self.assertEqual(verdict["hard_failures"], [])
+        self.assertTrue(any("ending" in str(w).lower() or "repairable" in str(w).lower() for w in verdict.get("qa_warnings") or []))
+
     def test_multipart_and_tts_shape(self):
         files, headers = build_flux_multipart("satellite on cart")
         self.assertEqual(files["width"], (None, "864"))

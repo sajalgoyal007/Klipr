@@ -284,6 +284,7 @@ def _v2_metadata(
         "qa_status": str(qa.get("status") or ""),
         "qa_breakdown": breakdown,
         "qa_reason": str(qa.get("reason") or ""),
+        "qa_warnings": [str(x) for x in (qa.get("qa_warnings") or []) if str(x).strip()],
         "fact_packet": {
             "topic": fact_packet.get("topic") or idea.get("title"),
             "kind": fact_packet.get("kind") or idea.get("kind") or "documented",
@@ -389,7 +390,9 @@ class Producer:
         best_qa: dict[str, Any] | None = None
         best_score = -1
         best_grounding = -1
-        for attempt in range(3):  # initial write + up to 2 script repairs
+        qa_repairs_used = 0
+        structural_retries = 0
+        while True:  # structural retries are separate from QA-repair attempts
             try:
                 package = generate_v2_package(
                     idea,
@@ -401,12 +404,13 @@ class Producer:
                     previous_package=package,
                 )
             except Exception as exc:
-                if attempt < 2:
+                if structural_retries < 2:
+                    structural_retries += 1
                     feedback = (
                         "The previous script failed structural validation. "
                         f"Rewrite it correctly from the approved facts. ({exc})"
                     )
-                    log.warning("V2 package invalid on attempt %s (%s)", attempt + 1, exc)
+                    log.warning("V2 package invalid structural retry %s/2 (%s)", structural_retries, exc)
                     continue
                 return self._skip_v2(idea_id, f"V2 writer failed: {exc}")
 
@@ -424,6 +428,7 @@ class Producer:
             score = int(qa.get("score") or 0)
             grounding = int(qa.get("grounding") or 0)
             has_unsupported = bool(qa.get("has_unsupported_number_or_fact"))
+            qa_warnings = [str(x) for x in (qa.get("qa_warnings") or []) if str(x).strip()]
             passed = (
                 bool(qa.get("passed"))
                 and score >= 80
@@ -441,6 +446,8 @@ class Producer:
                 best_grounding = grounding
 
             if passed:
+                if qa_warnings:
+                    log.warning("V2 QA passed with non-blocking warnings: %s", truncate("; ".join(qa_warnings), 400))
                 break
 
             issues = qa.get("issues") if isinstance(qa.get("issues"), list) else []
@@ -449,7 +456,6 @@ class Producer:
                 if not isinstance(scene, dict):
                     continue
                 text = str(scene.get("text") or "").strip()
-                # Quote lines implicated by hard failures / unsupported facts; default to all lines when unclear.
                 line_flags = []
                 for hf in hard:
                     if f"scene {idx}" in str(hf).lower() or "unsupported" in str(hf).lower() or "banned" in str(hf).lower() or "gender" in str(hf).lower():
@@ -471,12 +477,13 @@ class Producer:
                 "Prior JSON:\n" + json.dumps(package, ensure_ascii=False)
             )[:12000]
             log.warning(
-                "V2 QA blocked (%s/100, grounding %s/25, unsupported=%s) attempt %s/3 issues=%s grounding_note=%s",
-                score, grounding, has_unsupported, attempt + 1,
+                "V2 QA blocked (%s/100, grounding %s/25, unsupported=%s) qa_repairs_used=%s/2 issues=%s grounding_note=%s",
+                score, grounding, has_unsupported, qa_repairs_used,
                 truncate("; ".join(str(x) for x in issues) or "(none)", 500),
                 truncate(str(qa.get('grounding_note') or '') or '(none)', 300),
             )
-            if attempt < 2:
+            if qa_repairs_used < 2:
+                qa_repairs_used += 1
                 continue
 
             # Use best valid attempt if it passes gate; otherwise fail with best score.
