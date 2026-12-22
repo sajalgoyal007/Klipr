@@ -16,7 +16,7 @@ from typing import Any, Iterable
 from supabase import Client, create_client
 
 from config import CFG, Config
-from utils import utc_now
+from utils import truncate, utc_now
 
 log = logging.getLogger("klipr.db")
 
@@ -334,6 +334,16 @@ class Database:
             self.client.table("viral_ideas").update({"status": "skipped"}).eq(
                 "id", idea_id
             ).execute()
+
+    def fail_idea(self, idea_id: int, reason: str, *, retryable: bool = True) -> None:
+        """Record a runtime failure without hiding the reason."""
+        reason = truncate(str(reason or "Runtime failure"), 500)
+        patch: dict[str, Any] = {"status": "queued" if retryable else "skipped", "skip_reason": reason}
+        try:
+            self.client.table("viral_ideas").update(patch).eq("id", idea_id).execute()
+        except Exception as exc:
+            log.warning("Could not record failure reason (%s) — retrying status only", exc)
+            self.client.table("viral_ideas").update({"status": patch["status"]}).eq("id", idea_id).execute()
 
     def get_ideas(self, limit: int = 60) -> list[dict[str, Any]]:
         return (

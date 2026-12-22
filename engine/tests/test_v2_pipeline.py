@@ -1,17 +1,20 @@
 import sys
 import tempfile
 import unittest
+import wave
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, patch, ANY
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import cloud_scout
 import llm
+import v2_audio
 import v2_renderer
 from api_server import StudioService
 from config import CFG
 from db import _metadata_tags, _normalize_row
+from producer import Producer
 from v2_audio import _interaction_payload
 from v2_visuals import build_flux_multipart
 
@@ -193,6 +196,90 @@ class V2Tests(unittest.TestCase):
         self.assertEqual(result["status"], "review_hold")
         producer.assert_not_called()
         db.get_top_queued_ideas.assert_not_called()
+
+    def test_whisper_upload_uses_normalized_audio_and_parses_segments(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            vo = root / "voice.wav"
+            with wave.open(str(vo), "wb") as wf:
+                wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(24000)
+                wf.writeframes(b"\x00\x00" * 24000)
+            cfg = replace(CFG, groq_api_key="g", ffmpeg_bin="ffmpeg")
+
+            def fake_run(cmd, **kwargs):
+                # create the normalized output file the code expects
+                out = Path(cmd[-1])
+                out.write_bytes(b"ID3" + b"\x00" * 2048)
+                return ""
+
+            captured = {}
+            def fake_post(url, headers=None, files=None, timeout=None):
+                # read file bytes while handle is open
+                name, fh, mime = files["file"]
+                captured["name"] = name
+                captured["mime"] = mime
+                captured["bytes"] = fh.read()
+                captured["model"] = files["model"][1]
+                captured["gran"] = files["timestamp_granularities[]"][1]
+                captured["format"] = files["response_format"][1]
+                captured["lang"] = files["language"][1]
+                return type("R", (), {"status_code": 200, "text": "{}", "headers": {}, "json": lambda self: {
+                    "segments": [
+                        {"start": 0.0, "end": 1.2, "text": "नमस्ते दुनिया"},
+                        {"start": 1.2, "end": 2.4, "text": "टेस्ट पास"},
+                    ]
+                }})()
+
+            with patch.object(v2_audio, "run_command", side_effect=fake_run), \
+                 patch.object(v2_audio.requests, "post", side_effect=fake_post):
+                words, mode = v2_audio.align_words_v2_detailed(vo, "नमस्ते दुनिया टेस्ट पास", config=cfg)
+
+            self.assertEqual(mode, "groq_segments")
+            self.assertEqual([w["word"] for w in words], ["नमस्ते", "दुनिया", "टेस्ट", "पास"])
+            self.assertTrue(all(w["end"] > w["start"] for w in words))
+            self.assertEqual(captured["name"], "voice.whisper.mp3")
+            self.assertEqual(captured["mime"], "audio/mpeg")
+            self.assertTrue(len(captured["bytes"]) > 0)
+            self.assertEqual(captured["model"], v2_audio.GROQ_WHISPER_MODEL)
+            self.assertEqual(captured["gran"], "word")
+            self.assertEqual(captured["format"], "verbose_json")
+            self.assertEqual(captured["lang"], "hi")
+
+    def test_alignment_failure_surfaces_exact_reason(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            vo = root / "voice.wav"
+            with wave.open(str(vo), "wb") as wf:
+                wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(24000)
+                wf.writeframes(b"\x00\x00" * 24000)
+            cfg = replace(CFG, groq_api_key="g", ffmpeg_bin="ffmpeg")
+            def fake_run(cmd, **kwargs):
+                out = Path(cmd[-1]); out.write_bytes(b"ID3" + b"\x00" * 128); return ""
+            bad = type("R", (), {"status_code": 401, "text": "{\"error\":\"bad\"}", "headers": {}, "json": lambda self: (_ for _ in ()).throw(ValueError("no json"))})()
+            with patch.object(v2_audio, "run_command", side_effect=fake_run), \
+                 patch.object(v2_audio.requests, "post", return_value=bad):
+                with self.assertRaises(RuntimeError) as ctx:
+                    v2_audio.align_words_v2_detailed(vo, "नमस्ते दुनिया", config=cfg)
+        msg = str(ctx.exception)
+        self.assertIn("Groq Whisper failed: HTTP 401", msg)
+        self.assertIn("Edge failed:", msg)
+
+    def test_runtime_failure_records_reason_not_null_skip(self):
+        db = Mock()
+        db.get_channels.return_value = []
+        producer = Producer(db=db, config=replace(CFG))
+        idea = {"id": 690, "title": "t", "status": "queued", "source_type": "story_bank", "source_video_id": "isro-apple-satellite"}
+        with patch.object(producer.db, "get_idea", return_value=idea), \
+             patch.object(producer.db, "claim_idea", return_value=True), \
+             patch.object(producer.brain, "context_for", return_value={"duplicate": False, "top_niche": "general"}), \
+             patch.object(producer, "_run_v2", side_effect=RuntimeError("Word alignment unavailable: Groq Whisper failed: HTTP 401: bad; Edge failed: no Edge WordBoundary timings captured")):
+            with self.assertRaises(RuntimeError):
+                producer.run(690)
+        db.fail_idea.assert_called_once()
+        args = db.fail_idea.call_args.args
+        self.assertEqual(args[0], 690)
+        self.assertIn("Word alignment unavailable", args[1])
+        self.assertNotEqual(args[1], None)
 
     def test_v2_autopilot_never_publishes_legacy_status(self):
         db = Mock()

@@ -62,6 +62,53 @@ def _groq_key(config: Config) -> str:
     return str(getattr(config, "groq_api_key", "") or "").strip()
 
 
+def _retry_delay(response: requests.Response | None, attempt: int) -> float:
+    if response is not None:
+        raw = response.headers.get("Retry-After") or response.headers.get("retry-after")
+        if raw:
+            try:
+                return max(0.0, float(str(raw).strip()))
+            except (TypeError, ValueError):
+                pass
+    return 3.0 if attempt <= 0 else 8.0
+
+
+def _looks_like_container(path: Path) -> bool:
+    try:
+        head = path.read_bytes()[:16]
+    except Exception:
+        return False
+    return (
+        len(head) >= 4
+        and (
+            head[:4] == b"RIFF"
+            or head[:4] == b"OggS"
+            or head[:4] == b"fLaC"
+            or head[:3] == b"ID3"
+            or head[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2", b"\xff\xf1")
+        )
+    )
+
+
+def _normalize_for_whisper(audio_path: Path, config: Config) -> tuple[Path, str]:
+    """Convert VO to small 16k mono audio for Groq Whisper upload."""
+    out = audio_path.with_suffix(".whisper.mp3")
+    run_command(
+        [
+            config.ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
+            "-threads", "1",
+            "-i", str(audio_path),
+            "-vn", "-ac", "1", "-ar", "16000",
+            "-c:a", "libmp3lame", "-b:a", "48k",
+            str(out),
+        ],
+        timeout=120,
+    )
+    if not out.exists() or out.stat().st_size <= 0 or not _looks_like_container(out):
+        raise RuntimeError(f"Normalized Whisper audio invalid (size={out.stat().st_size if out.exists() else 0})")
+    return out, "audio/mpeg"
+
+
 def _interaction_payload(script: str, model: str, voice: str) -> dict[str, Any]:
     """Separate the exact transcript from the speech style annotation.
 
@@ -252,6 +299,7 @@ def _edge_fallback(script: str, destination: Path, config: Config) -> dict[str, 
     """Quota-blocked Gemini: synthesize with Edge only as a last resort."""
     destination.parent.mkdir(parents=True, exist_ok=True)
     source = destination.with_suffix(".edge.mp3")
+    boundaries: list[dict] = []
     try:
         boundaries = asyncio.run(_edge_stream(script, source))
         if not source.exists() or source.stat().st_size < 1_000:
@@ -264,14 +312,18 @@ def _edge_fallback(script: str, destination: Path, config: Config) -> dict[str, 
             ],
             timeout=180,
         )
+    except Exception as exc:
+        log.warning("Edge TTS fallback failed: %s: %s", exc.__class__.__name__, exc)
+        raise
     finally:
         source.unlink(missing_ok=True)
-    log.warning("Gemini TTS unavailable — used edge-tts %s fallback", EDGE_VOICE)
+    log.warning("Gemini TTS unavailable — used edge-tts %s fallback (boundaries=%s)", EDGE_VOICE, len(boundaries))
     return {
         "path": destination,
         "engine": "edge-tts",
         "model": EDGE_VOICE,
         "boundaries": boundaries,
+        "edge_boundary_error": "" if boundaries else "edge-tts returned no WordBoundary events",
     }
 
 
@@ -349,63 +401,121 @@ def _norm_word(value: Any) -> str:
     return _PUNCT.sub("", text).strip()
 
 
-def _groq_words(audio_path: Path, config: Config) -> list[dict]:
-    """Ask Groq Whisper for literal word timestamps; return [] on any failure."""
+def _segment_words(body: dict[str, Any]) -> list[dict]:
+    """Build pseudo-word timings from real Whisper segment boundaries."""
+    words: list[dict] = []
+    for seg in body.get("segments") or []:
+        if not isinstance(seg, dict):
+            continue
+        text = str(seg.get("text") or "").strip()
+        if not text:
+            continue
+        start = float(seg.get("start") or 0.0)
+        end = float(seg.get("end") or start)
+        if end <= start:
+            end = start + 0.2
+        parts = [p for p in text.split() if p.strip()]
+        if not parts:
+            continue
+        step = (end - start) / max(1, len(parts))
+        for i, part in enumerate(parts):
+            s = start + i * step
+            e = start + (i + 1) * step if i < len(parts) - 1 else end
+            words.append({"word": part, "start": round(s, 3), "end": round(max(s + 0.02, e), 3)})
+    return words
+
+
+def _groq_words(audio_path: Path, config: Config) -> tuple[list[dict], str, str]:
+    """Ask Groq Whisper for word timestamps; fall back to segment-interpolated words.
+
+    Returns (words, mode, error). Never raises; caller gets exact error text.
+    """
     key = _groq_key(config)
-    if not key or not audio_path.exists():
-        return []
-    timeout = max(60, int(getattr(config, "llm_timeout", 120) or 120))
-    response = None
-    for attempt in range(3):
-        try:
-            with audio_path.open("rb") as handle:
-                files = [
-                    ("file", (audio_path.name, handle, "audio/wav")),
-                    ("model", (None, GROQ_WHISPER_MODEL)),
-                    ("language", (None, "hi")),
-                    ("response_format", (None, "verbose_json")),
-                    ("timestamp_granularities[]", (None, "word")),
-                ]
-                response = requests.post(
-                    GROQ_TRANSCRIPTION_URL,
-                    headers={"Authorization": f"Bearer {key}"},
-                    files=files,
-                    timeout=timeout,
-                )
-            break
-        except requests.RequestException as exc:
-            log.warning(
-                "Groq Whisper transport failure (attempt %s/3): %s", attempt + 1, exc
-            )
-            if attempt < 2:
-                time.sleep(1 + attempt)
-                continue
-            return []
-    if response is None:
-        return []
+    if not key:
+        return [], "groq_unavailable", "GROQ_API_KEY is not configured"
+    if not audio_path.exists() or audio_path.stat().st_size <= 0:
+        return [], "groq_unavailable", f"audio missing/empty: {audio_path.name}"
+
     try:
-        if response.status_code >= 400:
-            log.warning("Groq Whisper HTTP %s", response.status_code)
-            return []
-        body = response.json()
-        words: list[dict] = []
-        for item in body.get("words") or []:
-            if not isinstance(item, dict):
+        upload_path, mime = _normalize_for_whisper(audio_path, config)
+    except Exception as exc:
+        return [], "groq_unavailable", f"audio normalization failed: {exc.__class__.__name__}: {exc}"
+
+    timeout = max(60, int(getattr(config, "llm_timeout", 120) or 120))
+    last_error = "Groq Whisper unavailable"
+    try:
+        for attempt in range(3):
+            try:
+                with upload_path.open("rb") as handle:
+                    files = {
+                        "file": (upload_path.name, handle, mime),
+                        "model": (None, GROQ_WHISPER_MODEL),
+                        "language": (None, "hi"),
+                        "response_format": (None, "verbose_json"),
+                        "timestamp_granularities[]": (None, "word"),
+                    }
+                    response = requests.post(
+                        GROQ_TRANSCRIPTION_URL,
+                        headers={"Authorization": f"Bearer {key}"},
+                        files=files,
+                        timeout=timeout,
+                    )
+            except requests.RequestException as exc:
+                last_error = f"transport {exc.__class__.__name__}: {exc}"
+                log.warning("Groq Whisper transport failure (attempt %s/3): %s", attempt + 1, last_error)
+                if attempt < 2:
+                    time.sleep(_retry_delay(None, attempt))
+                    continue
+                return [], "groq_unavailable", last_error
+
+            body_text = (response.text or "")[:500]
+            if response.status_code in (429, 503) and attempt < 2:
+                last_error = f"HTTP {response.status_code}: {body_text}"
+                log.warning("Groq Whisper retryable HTTP %s (attempt %s/3): %s", response.status_code, attempt + 1, body_text)
+                time.sleep(_retry_delay(response, attempt))
                 continue
-            word = str(item.get("word") or "").strip()
-            if not word:
-                continue
-            words.append(
-                {
+            if response.status_code >= 400:
+                last_error = f"HTTP {response.status_code}: {body_text}"
+                log.warning("Groq Whisper failed: %s", last_error)
+                return [], "groq_unavailable", last_error
+
+            try:
+                body = response.json()
+            except ValueError as exc:
+                last_error = f"invalid JSON: {exc.__class__.__name__}: {body_text}"
+                log.warning("Groq Whisper invalid JSON: %s", last_error)
+                return [], "groq_unavailable", last_error
+
+            words: list[dict] = []
+            for item in body.get("words") or []:
+                if not isinstance(item, dict):
+                    continue
+                word = str(item.get("word") or "").strip()
+                if not word:
+                    continue
+                words.append({
                     "word": word,
                     "start": round(float(item.get("start") or 0.0), 3),
                     "end": round(float(item.get("end") or 0.0), 3),
-                }
-            )
-        return words
-    except (requests.RequestException, ValueError, TypeError, OSError) as exc:
-        log.warning("Groq Whisper alignment unavailable: %s", exc)
-        return []
+                })
+            if words:
+                log.info("Groq Whisper words: %s (upload=%s bytes)", len(words), upload_path.stat().st_size)
+                return words, "groq_words", ""
+
+            seg_words = _segment_words(body if isinstance(body, dict) else {})
+            if seg_words:
+                log.warning("Groq Whisper returned no word timings; using %s segment-interpolated timings", len(seg_words))
+                return seg_words, "groq_segments", ""
+
+            last_error = f"no words/segments in response: {body_text}"
+            log.warning("Groq Whisper unusable response: %s", last_error)
+            return [], "groq_unavailable", last_error
+    finally:
+        try:
+            upload_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+    return [], "groq_unavailable", last_error
 
 
 def _project_words(
@@ -500,35 +610,54 @@ def _has_real_timings(words: list[dict]) -> bool:
     return usable >= max(1, len(words) // 2)
 
 
+def align_words_v2_detailed(
+    audio_path: Path,
+    script: str,
+    config: Config = CFG,
+    boundaries: list[dict] | None = None,
+) -> tuple[list[dict], str]:
+    """Align word timings to the exact approved Devanagari script.
+
+    Groq Whisper verbose_json is primary. If Whisper returns segments but no
+    word timestamps, interpolate inside real segment boundaries and then project
+    onto the approved script tokens. Edge WordBoundary is fallback only.
+    """
+    tokens = str(script or "").split()
+    if not tokens:
+        raise RuntimeError("Cannot align an empty script")
+
+    whisper_words, whisper_mode, whisper_error = _groq_words(audio_path, config)
+    words = _project_words(tokens, whisper_words)
+    if words and _has_real_timings(words):
+        log.info("V2 alignment mode=%s words=%s", whisper_mode, len(words))
+        return words, whisper_mode
+    if whisper_words:
+        whisper_error = whisper_error or f"{whisper_mode} returned timings that could not be projected onto script"
+
+    edge_words = [item for item in (boundaries or []) if isinstance(item, dict)]
+    edge_error = "no Edge WordBoundary timings captured"
+    if edge_words:
+        projected = _project_words(tokens, edge_words)
+        if projected and _has_real_timings(projected):
+            log.warning("Used Edge WordBoundary timings — Groq Whisper unavailable (%s)", whisper_error)
+            return projected, "edge_wordboundary"
+        edge_error = "Edge WordBoundary timings could not be projected onto script"
+    else:
+        edge_error = "Edge WordBoundary unavailable/empty"
+
+    detail = f"Groq Whisper failed: {whisper_error or 'unknown'}; Edge failed: {edge_error}"
+    log.error("Word alignment unavailable: %s", detail)
+    raise RuntimeError(f"Word alignment unavailable: {detail}")
+
+
 def align_words_v2(
     audio_path: Path,
     script: str,
     config: Config = CFG,
     boundaries: list[dict] | None = None,
 ) -> list[dict]:
-    """Align word timings to the exact approved Devanagari script.
-
-    Groq Whisper verbose_json is primary. Edge WordBoundary data (captured
-    during an Edge TTS fallback) is the only fallback; without either source
-    this raises instead of inventing an evenly divided timeline.
-    """
-    tokens = str(script or "").split()
-    if not tokens:
-        raise RuntimeError("Cannot align an empty script")
-
-    whisper = _groq_words(audio_path, config)
-    words = _project_words(tokens, whisper)
-    if words and _has_real_timings(words):
-        return words
-
-    edge_words = [item for item in (boundaries or []) if isinstance(item, dict)]
-    words = _project_words(tokens, edge_words)
-    if words and _has_real_timings(words):
-        log.warning("Used Edge WordBoundary timings — Groq Whisper was unavailable")
-        return words
-    raise RuntimeError(
-        "Word alignment unavailable: Groq Whisper and Edge WordBoundary both failed"
-    )
+    words, _mode = align_words_v2_detailed(audio_path, script, config=config, boundaries=boundaries)
+    return words
 
 
 def _event_amplitude(kind: str, position: float, length: float) -> float:
@@ -715,5 +844,5 @@ def build_audio_mix(
 
 __all__ = [
     "GEMINI_TTS_MODELS", "GROQ_WHISPER_MODEL", "VOICE_STYLE",
-    "synthesize_v2_voice", "align_words_v2", "build_audio_mix",
+    "synthesize_v2_voice", "align_words_v2", "align_words_v2_detailed", "build_audio_mix",
 ]

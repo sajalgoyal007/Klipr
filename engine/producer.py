@@ -66,7 +66,7 @@ from render import render_video
 from utils import setup_logging, truncate, utc_now
 from web_renderer import render_web_story
 from studio_jobs import progress
-from v2_audio import align_words_v2, build_audio_mix, synthesize_v2_voice
+from v2_audio import align_words_v2_detailed, build_audio_mix, synthesize_v2_voice
 from v2_renderer import checkpoint, render_v2_video
 from v2_visuals import generate_scene_images
 
@@ -259,6 +259,7 @@ def _v2_metadata(
     voice: dict[str, Any],
     visuals_summary: str,
     render_stats: dict[str, Any],
+    alignment_mode: str = "",
 ) -> dict[str, Any]:
     """Build the provenance block persisted on drafts and controller logs."""
     facts: list[dict[str, Any]] = []
@@ -295,6 +296,7 @@ def _v2_metadata(
         "source_urls": list(dict.fromkeys([str(url) for url in source_urls])),
         "tts_engine": voice.get("engine"),
         "tts_model": voice.get("model"),
+        "alignment_mode": str(alignment_mode or ""),
         "image_engine": visuals_summary,
         "clip_count": int(render_stats.get("clips") or 0),
         "duration_seconds": float(render_stats.get("duration") or 0),
@@ -521,14 +523,14 @@ class Producer:
         progress("voiceover", idea_id=idea_id)
         checkpoint("voiceover_start", idea_id=idea_id)
         voice = synthesize_v2_voice(script, workdir / "voice.wav", self.cfg)
-        words = align_words_v2(
+        words, alignment_mode = align_words_v2_detailed(
             Path(voice["path"]),
             script,
             config=self.cfg,
             boundaries=voice.get("boundaries") or [],
         )
-        checkpoint("voiceover_done", idea_id=idea_id, words=len(words))
-        checkpoint("voiceover", idea_id=idea_id, words=len(words))
+        checkpoint("voiceover_done", idea_id=idea_id, words=len(words), alignment_mode=alignment_mode)
+        checkpoint("voiceover", idea_id=idea_id, words=len(words), alignment_mode=alignment_mode)
         if not words:
             return self._skip_v2(idea_id, "V2 word alignment produced no captions")
 
@@ -590,7 +592,7 @@ class Producer:
             quality=quality,
         )
         metadata = _v2_metadata(
-            idea, package, fact_packet, qa, voice, visuals_summary, reel
+            idea, package, fact_packet, qa, voice, visuals_summary, reel, alignment_mode=alignment_mode
         )
         metadata["controller_checks"] = verdict.get("checks") or {}
         metadata["spoken_script"] = script
@@ -998,9 +1000,10 @@ class Producer:
             )
             return {**draft, "mp4_path": str(archive.resolve())}
 
-        except Exception:
-            log.exception("Production failed for idea %s", idea_id)
-            self.db.set_idea_status(idea_id, "skipped")
+        except Exception as exc:
+            reason = truncate(str(exc) or exc.__class__.__name__, 500)
+            log.exception("Production failed for idea %s: %s", idea_id, reason)
+            self.db.fail_idea(idea_id, reason, retryable=True)
             raise
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
