@@ -5,7 +5,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "Klipr — Autonomous Shorts Studio",
   description:
-    "Klipr scouts viral Shorts, writes high-retention scripts, renders captioned Shorts, and keeps review-only V2 drafts ready for approval. Built entirely on free tools.",
+    "Klipr scouts viral Shorts, writes high-retention scripts, renders captioned Shorts, and keeps review-only V2 drafts ready for approval.",
   icons: {
     icon: "/favicon.svg",
   },
@@ -23,12 +23,11 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link
-          href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+Devanagari:wght@400;600;700&display=swap"
+          href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600;700&display=swap"
           rel="stylesheet"
         />
       </head>
-      <body className="min-h-screen overflow-x-hidden">
-        <div className="studio-grid-backdrop" aria-hidden="true" />
+      <body className="min-h-screen overflow-x-hidden bg-[#0A0A0B] text-white antialiased">
         {children}
       </body>
     </html>

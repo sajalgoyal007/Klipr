@@ -7,23 +7,27 @@ const config: Config = {
     extend: {
       colors: {
         ink: {
-          950: "#07080a",
-          900: "#0b0d11",
-          850: "#0e1015",
-          800: "#13161c",
-          700: "#1b1f27",
+          950: "#0A0A0B",
+          900: "#111114",
+          850: "#141418",
+          800: "#18181C",
+          700: "#232329",
         },
+        canvas: "#0A0A0B",
+        panel: "#111114",
+        hairline: "rgba(255,255,255,0.07)",
         acid: {
-          DEFAULT: "#ff8b54",
-          soft: "#ffad85",
-          dim: "#c4693e",
+          DEFAULT: "#FF6B2C",
+          soft: "#FF8A5A",
+          dim: "#CC5522",
         },
-        ember: "#ffb02e",
+        ember: "#FFB02E",
         sky: "#62b6ff",
       },
       fontFamily: {
         sans: [
-          "Space Grotesk",
+          "Inter",
+          "Geist",
           "ui-sans-serif",
           "-apple-system",
           "BlinkMacSystemFont",
@@ -31,13 +35,14 @@ const config: Config = {
           "Roboto",
           "Helvetica Neue",
           "Arial",
+          "Noto Sans Devanagari",
           "sans-serif",
         ],
-        mono: ["IBM Plex Mono", "ui-monospace", "Consolas", "monospace"],
+        mono: ["ui-monospace", "SFMono-Regular", "Menlo", "Consolas", "monospace"],
       },
       boxShadow: {
-        glow: "0 0 0 1px rgba(200,255,63,0.18), 0 16px 50px -20px rgba(200,255,63,0.35)",
-        panel: "0 30px 80px -40px rgba(0,0,0,0.95)",
+        glow: "0 0 0 1px rgba(255,107,44,0.18), 0 16px 50px -20px rgba(255,107,44,0.28)",
+        panel: "0 18px 50px -30px rgba(0,0,0,0.9)",
       },
       keyframes: {
         pulseSoft: {
@@ -45,7 +50,7 @@ const config: Config = {
           "50%": { opacity: "0.45", transform: "scale(0.85)" },
         },
         rise: {
-          "0%": { opacity: "0", transform: "translateY(8px)" },
+          "0%": { opacity: "0", transform: "translateY(6px)" },
           "100%": { opacity: "1", transform: "translateY(0)" },
         },
         shimmer: {
@@ -55,7 +60,7 @@ const config: Config = {
       },
       animation: {
         pulseSoft: "pulseSoft 2.2s ease-in-out infinite",
-        rise: "rise 0.35s ease-out both",
+        rise: "rise 0.28s ease-out both",
         shimmer: "shimmer 1.6s linear infinite",
       },
     },
