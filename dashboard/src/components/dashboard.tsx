@@ -6,6 +6,7 @@ import { Command } from "cmdk";
 import {
   Activity,
   AlertTriangle,
+  Bug,
   Clapperboard,
   Command as CommandIcon,
   Eye,
@@ -23,6 +24,7 @@ import { ViralRadar } from "@/components/viral-radar";
 import { BrainController } from "@/components/brain-controller";
 import { AutopilotGrid } from "@/components/autopilot-grid";
 import { Connections } from "@/components/connections";
+import { StudioSpider } from "@/components/StudioSpider";
 import {
   AmbientCanvas,
   CountUp,
@@ -123,6 +125,8 @@ function CommandPalette({
   onScout,
   onFocusDraft,
   onFocusStory,
+  spiderEnabled,
+  onToggleSpider,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -134,6 +138,8 @@ function CommandPalette({
   onScout: () => void;
   onFocusDraft: (id: number) => void;
   onFocusStory: (id: number) => void;
+  spiderEnabled: boolean;
+  onToggleSpider: () => void;
 }) {
   const activeDrafts = useMemo(() => snapshot.drafts.filter((d) => d.status !== "rejected").slice(0, 30), [snapshot.drafts]);
   const queuedIdeas = useMemo(() => snapshot.ideas.filter((i) => i.status === "queued").slice(0, 25), [snapshot.ideas]);
@@ -180,6 +186,10 @@ function CommandPalette({
             <Command.Item className="cmdk-item" onSelect={() => { onToggleAutoPublish(); onOpenChange(false); }}>
               <Zap className="h-3.5 w-3.5 text-amber-300" />
               <span>Toggle Auto-Publish ({snapshot.settings.v2_auto_publish ? "On → Off" : "Off → On"})</span>
+            </Command.Item>
+            <Command.Item className="cmdk-item" onSelect={() => { onToggleSpider(); onOpenChange(false); }}>
+              <Bug className="h-3.5 w-3.5 text-teal-300" />
+              <span>Toggle Studio Spider ({spiderEnabled ? "On → Off" : "Off → On"})</span>
             </Command.Item>
           </Command.Group>
 
@@ -235,6 +245,7 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
   const [focusDraftId, setFocusDraftId] = useState<number | null>(null);
   const [featuredDraft, setFeaturedDraft] = useState<Draft | null>(null);
   const [focusStoryId, setFocusStoryId] = useState<number | null>(null);
+  const [spiderEnabled, setSpiderEnabled] = useState(true);
 
   const notify = useCallback((kind: ToastKind, message: string) => {
     setToast({ id: Date.now(), kind, message });
@@ -249,6 +260,9 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
   useEffect(() => {
     try {
       if (window.localStorage.getItem("klipr:story-mode") === "1") setStoryMode(true);
+      const spider = window.localStorage.getItem("klipr_spider_enabled");
+      if (spider === "false") setSpiderEnabled(false);
+      if (spider === "true") setSpiderEnabled(true);
     } catch {
       // ignore
     }
@@ -485,6 +499,14 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
     notify("success", "Storytelling mode on. Mystery and psychology feeds are loaded for the next scout pass.");
   }, [notify]);
 
+  const toggleSpider = useCallback(() => {
+    setSpiderEnabled((prev) => {
+      const next = !prev;
+      try { window.localStorage.setItem("klipr_spider_enabled", String(next)); } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
+
   const disconnectYouTube = useCallback(async () => {
     await withBusy("youtube-disconnect", () => apiFetch("/api/settings", { method: "PATCH", body: JSON.stringify({ disconnect_youtube: true }) }), "YouTube disconnected and stored tokens deleted.");
   }, [withBusy]);
@@ -556,6 +578,7 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
   return (
     <div className="relative min-h-screen bg-[#060608] text-white">
       <AmbientCanvas {...ambient} />
+      <StudioSpider enabled={spiderEnabled} />
 
       {/* Floating Glass Command Dock */}
       <header className="sticky top-3 z-50 mx-auto max-w-6xl px-3 sm:px-4">
@@ -801,14 +824,25 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
                 onDisconnect={disconnectYouTube}
                 onPublishDue={publishDue}
               />
-              <AutopilotGrid
-                settings={snapshot.settings}
-                drafts={snapshot.drafts}
-                nowISO={snapshot.serverTime}
-                onOpenDrafts={() => setTab("screening")}
-                onToggleAutoPublish={(v) => void changeV2AutoPublish(v)}
-                autoPublishBusy={busyKeys.has("settings")}
-              />
+              <div className="space-y-5">
+                <AutopilotGrid
+                  settings={snapshot.settings}
+                  drafts={snapshot.drafts}
+                  nowISO={snapshot.serverTime}
+                  onOpenDrafts={() => setTab("screening")}
+                  onToggleAutoPublish={(v) => void changeV2AutoPublish(v)}
+                  autoPublishBusy={busyKeys.has("settings")}
+                />
+                <div className="glass-soft rounded-[20px] px-4 py-3.5">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <p className="text-[12px] font-medium text-white/85">Studio Spider</p>
+                      <p className="mt-0.5 text-[10px] text-white/35">Playful mascot roaming the studio. Saved on this device.</p>
+                    </div>
+                    <Toggle checked={spiderEnabled} onChange={() => toggleSpider()} label="Toggle Studio Spider" />
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         ) : null}
@@ -829,6 +863,8 @@ export function Dashboard({ initial }: { initial: Snapshot }) {
         onScout={() => void scoutNow()}
         onFocusDraft={(id) => { setFocusDraftId(id); setTab("screening"); }}
         onFocusStory={(id) => { setFocusStoryId(id); setTab("storyDeck"); }}
+        spiderEnabled={spiderEnabled}
+        onToggleSpider={toggleSpider}
       />
     </div>
   );
