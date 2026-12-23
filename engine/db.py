@@ -667,15 +667,36 @@ class Database:
                 "status": status, "processing_job_id": None, "processing_started_at": None,
             }).eq("id", row["id"]).eq("status", "processing").eq("processing_job_id", job_id).execute()
 
-    def recover_stale_claims(self) -> None:
-        cutoff = (utc_now() - timedelta(minutes=13)).isoformat()
+    def recover_stale_claims(self, stale_minutes: int = 25) -> int:
+        """Release ghost `processing` locks left by interrupted/crashed jobs.
+
+        A container redeploy can kill a render mid-flight without running the
+        job's normal completion hook. After ``stale_minutes`` with no deliverable
+        draft, return the idea to `queued` with an explicit skip_reason note so
+        autopilot never gets stuck behind a ghost lock.
+        """
+        minutes = max(1, int(stale_minutes))
+        cutoff = (utc_now() - timedelta(minutes=minutes)).isoformat()
         rows = self.client.table("viral_ideas").select("id,processing_job_id").eq("status", "processing").or_(
             f"processing_started_at.lt.{cutoff},and(processing_started_at.is.null,created_at.lt.{cutoff})"
         ).execute().data or []
+        released = 0
         for row in rows:
-            status = "completed" if self._has_deliverable_draft(int(row["id"])) else "queued"
-            self.client.table("viral_ideas").update({"status": status,
-                "processing_job_id": None, "processing_started_at": None}).eq("id", row["id"]).eq("status", "processing").execute()
+            idea_id = int(row["id"])
+            status = "completed" if self._has_deliverable_draft(idea_id) else "queued"
+            patch = {
+                "status": status,
+                "processing_job_id": None,
+                "processing_started_at": None,
+            }
+            if status == "queued":
+                patch["skip_reason"] = (
+                    f"stale_processing_lock_released: auto-released after {minutes}m "
+                    "with no deliverable draft (interrupted job); returned to queued"
+                )
+            self.client.table("viral_ideas").update(patch).eq("id", idea_id).eq("status", "processing").execute()
+            released += 1
+        return released
 
     def release_all_processing(self) -> None:
         """Boot-time recovery: a restarted container owns no live jobs."""
@@ -788,7 +809,21 @@ class Database:
         - only clears video_url or marks storage_cleaned_at
         """
         cutoff = (utc_now() - timedelta(days=max(1, int(retention_days)))).isoformat()
-        result = {"checked": 0, "deleted": 0, "skipped": 0, "cutoff": cutoff}
+        result = {"checked": 0, "deleted": 0, "skipped": 0, "rss_pruned": 0, "cutoff": cutoff}
+        # Keep controller_logs lean: V2_RSS checkpoints older than 7 days have
+        # no post-restart diagnostic value once the render has finished.
+        try:
+            rss_cutoff = (utc_now() - timedelta(days=7)).isoformat()
+            pruned = (
+                self.client.table("controller_logs")
+                .delete()
+                .like("reason", "V2_RSS %")
+                .lt("created_at", rss_cutoff)
+                .execute()
+            )
+            result["rss_pruned"] = len(pruned.data or []) if isinstance(getattr(pruned, "data", None), list) else 0
+        except Exception as exc:
+            log.debug("V2_RSS checkpoint prune skipped: %s", exc)
         try:
             rows = (
                 self.client.table("drafts")

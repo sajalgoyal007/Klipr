@@ -12,6 +12,7 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -62,6 +63,19 @@ def _child_ru_maxrss_mb() -> float | None:
     return round(value / 1024.0, 1)
 
 
+_PERSISTED_CHECKPOINT_STAGES = frozenset({
+    "evidence_gate_pass", "voiceover", "final_mux", "duration_verified", "upload",
+})
+
+
+def _should_persist_checkpoint(stage: str) -> bool:
+    """Only persist key/failure checkpoints; log every checkpoint locally."""
+    if re.fullmatch(r"plate_[1-6]", str(stage or "")):
+        return True
+    name = str(stage or "")
+    return name in _PERSISTED_CHECKPOINT_STAGES or "fail" in name or "error" in name
+
+
 def checkpoint(stage: str, **fields: Any) -> dict[str, Any]:
     payload = {
         "stage": stage,
@@ -74,17 +88,19 @@ def checkpoint(stage: str, **fields: Any) -> dict[str, Any]:
     log.info(msg)
     print(msg, flush=True)
     # Best-effort persistence for post-restart diagnosis (Render may lose logs).
-    try:
-        from db import Database
-        Database().client.table("controller_logs").insert({
-            "draft_id": None,
-            "passed": False,
-            "quality_score": 0,
-            "checks": {"v2_rss_checkpoint": payload},
-            "reason": msg[:500],
-        }).execute()
-    except Exception:
-        pass
+    # Skip redundant *_start/*_loaded/beat_* rows to keep controller_logs lean.
+    if _should_persist_checkpoint(stage):
+        try:
+            from db import Database
+            Database().client.table("controller_logs").insert({
+                "draft_id": None,
+                "passed": False,
+                "quality_score": 0,
+                "checks": {"v2_rss_checkpoint": payload},
+                "reason": msg[:500],
+            }).execute()
+        except Exception:
+            pass
     return payload
 
 WIDTH = 720

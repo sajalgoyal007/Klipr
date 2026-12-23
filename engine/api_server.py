@@ -262,14 +262,16 @@ def run_autopilot_cycle(service: StudioService, lock: threading.Lock, min_score:
     if not lock.acquire(blocking=False):
         return {"status": "busy"}
     try:
-        # Once per autopilot cycle: safe storage retention cleanup.
-        cleanup = {"checked": 0, "deleted": 0, "skipped": 0}
+        # Release ghost processing locks before both storage cleanup and produce,
+        # so a redeploy interruption never stalls the autopilot queue.
         try:
             from db import Database
-            cleanup = Database().cleanup_old_render_storage(retention_days=14)
+            db = Database()
+            db.recover_stale_claims()
+            cleanup = db.cleanup_old_render_storage(retention_days=14)
         except Exception as exc:
-            log.warning("Storage retention cleanup skipped: %s", exc)
-            cleanup = {"checked": 0, "deleted": 0, "skipped": 0, "error": str(exc)[:200]}
+            log.warning("Autopilot pre-cycle recovery/cleanup skipped: %s", exc)
+            cleanup = {"checked": 0, "deleted": 0, "skipped": 0, "rss_pruned": 0, "error": str(exc)[:200]}
 
         produce_result = service.produce(min_score=min_score)
         scout_result = {"count": 0}

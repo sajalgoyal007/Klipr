@@ -288,19 +288,101 @@ _WEB_CHROME_MARKERS = (
 )
 
 
+_DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+
+
 def _norm_match(value: Any) -> str:
     """Normalise for evidence matching: case, punctuation and ₹-style symbols."""
-    return re.sub(r"[^a-z0-9]+", "", str(value or "").lower())
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").lower().translate(_DEVANAGARI_DIGITS))
+
+
+def _norm_bilingual(value: Any) -> str:
+    """Normalise both Roman and Devanagari text for hook-term equivalence."""
+    text = str(value or "").lower().translate(_DEVANAGARI_DIGITS)
+    return re.sub(r"[^a-z0-9\u0900-\u097f]+", "", text)
+
+
+# Bilingual (Devanagari ↔ Roman) and short-form equivalence groups for the
+# hook-evidence gate. A grounded fact written in either script or with a
+# standard equivalent phrasing must satisfy the story's hook terms.
+_HOOK_EQUIVALENCE_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("scientist", "scientists", "वैज्ञानिक", "वैज्ञानिकों", "विज्ञानी",
+     "physicist", "physicists", "भौतिकविज्ञानी", "spaceresearch", "spaceprogram",
+     "अंतरिक्षकार्यक्रम", "अंतरिक्षअनुसंधान"),
+    ("isro", "इसरो", "indianspaceresearchorganisation", "spaceprogram", "spaceresearch",
+     "अंतरिक्षकार्यक्रम", "अंतरिक्षअनुसंधान", "अंतरिक्षअनुसंधानसंगठन"),
+    ("indiapost", "postal", "post", "pinnumber", "डाक", "डाकविभाग", "पोस्ट"),
+    ("sardar", "सरदार"),
+    ("patel", "पटेल", "वल्लभभाई"),
+    ("ancient", "प्राचीन", "पुराना"),
+    ("india", "indian", "भारत", "भारतीय"),
+    ("sea", "समुद्र", "समुद्री", "सागर"),
+    ("bridge", "पुल", "सेतु"),
+    ("homi", "होमी"),
+    ("bhabha", "भाभा"),
+    ("nuclear", "atomic", "परमाणु"),
+    ("program", "programme", "efforts", "work", "कार्यक्रम", "प्रयास"),
+    ("maze", "भूलभुलैया", "stepwell", "stepwells", "बावड़ी", "बावली",
+     "steps", "सीढ़ियाँ", "सीढ़ियां", "terraces"),
+)
+_HOOK_CANON: dict[str, str] = {}
+_HOOK_GROUP_BY_CANON: dict[str, tuple[str, ...]] = {}
+for _group in _HOOK_EQUIVALENCE_GROUPS:
+    _canon = _norm_bilingual(_group[0])
+    _norm_group = tuple(_norm_bilingual(alias) for alias in _group if _norm_bilingual(alias))
+    for _alias in _norm_group:
+        _HOOK_CANON[_alias] = _canon
+    _HOOK_GROUP_BY_CANON[_canon] = _norm_group
+_HOOK_TOKENS_RE = re.compile(r"[a-z0-9]+|[\u0900-\u097f]+")
+
+
+def _hook_token_equivalent(token: str, haystack_tokens: list[str]) -> bool:
+    canon = _HOOK_CANON.get(token, token)
+    for candidate in haystack_tokens:
+        cand_canon = _HOOK_CANON.get(candidate, candidate)
+        if canon == cand_canon:
+            return True
+        # Inflected forms: post ↔ postal, scientist ↔ scientists, step ↔ steps.
+        if (
+            len(canon) >= 4
+            and len(cand_canon) >= 4
+            and (canon in cand_canon or cand_canon in canon)
+        ):
+            return True
+    return False
 
 
 def _term_present(term: str, text: str) -> bool:
-    needle = _norm_match(term)
+    needle = _norm_bilingual(term)
     if not needle:
         return True
-    haystack = _norm_match(text)
+    haystack = _norm_bilingual(text)
     if needle.isdigit():
         return re.search(rf"(?<!\d){re.escape(needle)}(?!\d)", haystack) is not None
-    return needle in haystack
+    if needle in haystack:
+        return True
+    canon = _HOOK_CANON.get(needle)
+    if canon:
+        group = _HOOK_GROUP_BY_CANON.get(canon, ())
+        if any(alias in haystack for alias in group):
+            return True
+    # Multi-word hooks ("ancient India", "Sardar Patel", "sea bridge") are
+    # satisfied when every significant term has a bilingual equivalent in the
+    # approved evidence, regardless of word order or intervening words.
+    tokens = [
+        tok for tok in (_norm_bilingual(raw) for raw in _HOOK_TOKENS_RE.findall(str(term or "").lower()))
+        if tok and (len(tok) >= 3 or tok.isdigit())
+    ]
+    if len(tokens) >= 2:
+        hay_tokens = [
+            tok for tok in (_norm_bilingual(raw) for raw in _HOOK_TOKENS_RE.findall(str(text or "").lower()))
+            if tok
+        ]
+        # Also include alias-group members found as substrings of the normalized
+        # haystack ("postal" contains "post"; "stepwell" covers "step").
+        hay_tokens.extend(alias for alias in _HOOK_CANON if alias in haystack)
+        return all(_hook_token_equivalent(tok, hay_tokens) for tok in tokens)
+    return False
 
 
 def hook_terms(entry: dict, title: str = "") -> list[str]:
@@ -332,12 +414,12 @@ def _targeted_excerpt(text: Any, terms: list[str], limit: int = _MAX_EXCERPT) ->
     clean = _clean_text(text, 200000)
     if not clean:
         return ""
-    needles = [needle for needle in (_norm_match(term) for term in (terms or [])) if needle]
+    needles = [needle for needle in (_norm_bilingual(term) for term in (terms or [])) if needle]
     if not needles:
         return clean[:limit]
     selected = []
     for part in re.split(r"(?<=[.!?।])\s+", clean):
-        normalised = _norm_match(part)
+        normalised = _norm_bilingual(part)
         if any(
             (re.search(rf"(?<!\d){re.escape(n)}(?!\d)", normalised) is not None)
             if n.isdigit() else (n in normalised)
@@ -513,6 +595,15 @@ def _packet_from_entry(entry: dict, *, fetch: bool = True) -> dict:
         )
         _merge_facts(facts, support_facts)
     full_excerpt = " ".join(part for part in [excerpt] + support_fragments if part)
+    if not full_excerpt and facts:
+        # Curated story-bank facts are vetted and sourced; when the live URL is
+        # blocked, their statements are the approved evidence excerpt. This
+        # prevents needless "fact packet unavailable" skips without inventing facts.
+        full_excerpt = " ".join(
+            str(fact.get("statement") or "").strip()
+            for fact in facts
+            if isinstance(fact, dict) and fact.get("statement")
+        ).strip()
 
     primary = facts[0] if facts else {}
     source_urls = [source_url] if source_url else []

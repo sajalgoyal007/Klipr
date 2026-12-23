@@ -1,9 +1,10 @@
 """Credit budget: Cloudflare tile estimates, visual profiles and usage ledger.
 
-Neuron numbers are *estimates* based on 512x512 output/input tiles at the
-published 5.37 neurons/tile rate; Cloudflare's invoice remains the source of
-truth. The ledger records actual request counts and Groq rate-limit headers so
-production burn is visible in `controller_logs` instead of guessed.
+Neuron numbers are *conservative estimates*: FLUX output tiles are rounded up
+per axis at 26.05 neurons per 512x512 tile, and each 512x512 input reference
+tile costs 5.37 neurons. Cloudflare's invoice remains the source of truth. The
+ledger records actual request counts and Groq rate-limit headers so production
+burn is visible in `controller_logs` instead of guessed.
 """
 
 from __future__ import annotations
@@ -21,7 +22,8 @@ from config import CFG, Config
 
 log = logging.getLogger("klipr.quota")
 
-NEURONS_PER_512_TILE = 5.37
+NEURONS_PER_512_TILE = 5.37  # input reference tile
+NEURONS_PER_512_OUTPUT_TILE = 26.05  # FLUX output tile
 TILE = 512
 V2_PROFILES: dict[str, dict[str, Any]] = {
     "balanced": {"hero": (720, 1280), "insert": (512, 896), "ref_max": 384},
@@ -70,29 +72,42 @@ def visual_profile(
 def estimate_flux_neurons(
     width: int, height: int, *, ref_count: int = 0, model: str = ""
 ) -> float:
-    """Tile-rounded Cloudflare neuron estimate for one FLUX plate."""
+    """Conservative tile-rounded Cloudflare neuron estimate for one FLUX plate.
+
+    Output tiles are counted per axis (``ceil(w/512) * ceil(h/512)``) at
+    26.05 neurons/tile; each 512x512 input reference tile adds 5.37 neurons.
+    """
     tiles = max(1, math.ceil(int(width) / TILE)) * max(1, math.ceil(int(height) / TILE))
-    return round(NEURONS_PER_512_TILE * (tiles + max(0, int(ref_count))), 2)
+    return round(
+        tiles * NEURONS_PER_512_OUTPUT_TILE
+        + max(0, int(ref_count)) * NEURONS_PER_512_TILE,
+        2,
+    )
 
 
 def estimate_short_neurons(
     profile_name: str = "balanced",
     *,
     shots: int = 6,
-    hero_count: int = 2,
+    hero_count: int = 4,
     ref_count: int = 4,
     config: Config = CFG,
 ) -> float:
-    """Estimated CF neurons for one complete 6-shot V2 Short."""
+    """Conservative CF neuron estimate for one complete 6-plate V2 Short.
+
+    Sums the exact per-plate output tile cost across hero and insert plates,
+    plus 5.37 neurons for each input reference tile. Defaults assume a
+    conservative 4 hero / 2 insert mix (hook, reveal and continuity plates).
+    """
     profile = visual_profile(config, profile_name)
     width, height = profile["hero"]
     insert_w, insert_h = profile["insert"]
     heroes = min(max(0, int(hero_count)), max(0, int(shots)))
     inserts = max(0, int(shots)) - heroes
     return round(
-        heroes * estimate_flux_neurons(width, height, ref_count=1)
-        + inserts * estimate_flux_neurons(insert_w, insert_h, ref_count=1 if ref_count else 0)
-        + max(0, int(ref_count) - shots) * NEURONS_PER_512_TILE,
+        heroes * estimate_flux_neurons(width, height)
+        + inserts * estimate_flux_neurons(insert_w, insert_h)
+        + max(0, int(ref_count)) * NEURONS_PER_512_TILE,
         2,
     )
 
@@ -216,7 +231,7 @@ def daily_remaining_neurons(config: Config = CFG) -> float | None:
 
 
 __all__ = [
-    "NEURONS_PER_512_TILE", "V2_PROFILES", "parse_size", "hero_size",
+    "NEURONS_PER_512_TILE", "NEURONS_PER_512_OUTPUT_TILE", "V2_PROFILES", "parse_size", "hero_size",
     "visual_profile", "estimate_flux_neurons", "estimate_short_neurons",
     "balance_thresholds", "choose_visual_profile", "groq_rate_headers",
     "retry_after_seconds", "record_quota_ledger", "daily_remaining_neurons",

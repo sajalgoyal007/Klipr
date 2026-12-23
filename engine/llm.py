@@ -4355,12 +4355,14 @@ def _v2_adjacent_stem_repeats(scene_texts: list[str]) -> list[str]:
                 )
                 break
     return failures
-_V2_HINDI_NUMBER_WORDS = (
-    "शून्य", "तीन", "चार", "पांच", "पाँच", "छह", "सात", "आठ", "नौ", "दस",
-    "ग्यारह", "बारह", "तेरह", "चौदह", "पंद्रह", "सोलह", "सत्रह", "अठारह", "उन्नीस", "बीस",
-    "तीस", "चालीस", "पचास", "साठ", "सत्तर", "अस्सी", "नब्बे", "सौ", "हज़ार", "हजार",
-    "लाख", "करोड़", "अरब", "दर्जन", "हाफ", "डबल", "ट्रिपल",
-)
+# Full 1-100 Hindi number-word ↔ digit map (plus scales and fractions).
+# Both spellings are evaluated against the same allowed quantity values so a
+# grounded `14` in the fact packet accepts `चौदह` in the Hindi script, and vice versa.
+_V2_HINDI_NUMBER_WORDS = tuple(sorted(
+    set(_V2_NUM_WORDS) | set(_V2_NUM_SCALES)
+    | {"अरब", "दर्जन", "हाफ", "डबल", "ट्रिपल"},
+    key=len, reverse=True,
+))
 _V2_HINDI_DATE_WORDS = (
     "जनवरी", "फरवरी", "मार्च", "अप्रैल", "जून", "जुलाई", "अगस्त",
     "सितंबर", "सितम्बर", "अक्टूबर", "नवंबर", "नवम्बर", "दिसंबर", "दिसम्बर",
@@ -4964,8 +4966,21 @@ def score_v2_quality(
             warn_deduped.append(s)
     qa_warnings = warn_deduped
 
+    # Anti-hallucination stays strict (zero unsupported numbers/facts, no hard
+    # failures). A cleanly grounded 25/25 script scoring >=75/100 passes with a
+    # warning instead of burning repair calls and skipping a valid story.
+    grounded_allowance = (
+        grounding == 25
+        and total >= 75
+        and not has_unsupported_number_or_fact
+        and not banned_newsreader
+        and not broken_grammar
+        and not chart_ui_visual
+        and not hard
+    )
+    min_total = 75 if grounded_allowance else 80
     passed = (
-        total >= 80
+        total >= min_total
         and grounding >= 20
         and not has_unsupported_number_or_fact
         and not banned_newsreader
@@ -4973,6 +4988,10 @@ def score_v2_quality(
         and not chart_ui_visual
         and not hard
     )
+    if passed and total < 80:
+        qa_warnings.append(
+            f"cleanly grounded 25/25 script accepted under the 75/100 grounded allowance (score {total}/100)"
+        )
     reason = " ".join(str(data.get("reason") or data.get("feedback") or "").split())
     reason = reason or "Independent QA review completed"
     issues = [str(x) for x in (data.get("hard_failures") or []) if str(x).strip()]
@@ -4984,8 +5003,8 @@ def score_v2_quality(
         reason += " Hard failures: " + "; ".join(hard[:10])
     if qa_warnings:
         reason += " Warnings: " + "; ".join(qa_warnings[:8])
-    if total < 80:
-        reason += f" Total {total}/100 is below the 80 gate."
+    if total < min_total:
+        reason += f" Total {total}/100 is below the {min_total} gate."
     if grounding < 20:
         reason += f" Factual grounding {grounding}/25 is below 20/25."
     if has_unsupported_number_or_fact:

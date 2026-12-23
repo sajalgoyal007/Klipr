@@ -201,6 +201,29 @@ def _blocking_missing_hook_terms(
     return missing_hook_terms(terms, packet)
 
 
+def _v2_qa_gate_passed(
+    qa: dict[str, Any], package: dict[str, Any], fact_packet: dict[str, Any]
+) -> bool:
+    """QA gate: strict on grounding, >=75/100 when grounded 25/25 and clean.
+
+    Zero unsupported numbers/facts and zero deterministic hard failures remain
+    non-negotiable; a cleanly grounded 77/100 script is accepted with a
+    non-blocking warning instead of burning repairs and skipping the story.
+    """
+    score = int(qa.get("score") or 0)
+    grounding = int(qa.get("grounding") or 0)
+    has_unsupported = bool(qa.get("has_unsupported_number_or_fact"))
+    hard = v2_hard_failures(package, fact_packet)
+    min_score = 75 if grounding == 25 and not has_unsupported and not hard else 80
+    return (
+        bool(qa.get("passed"))
+        and score >= min_score
+        and grounding >= 20
+        and not has_unsupported
+        and not hard
+    )
+
+
 def _v2_fact_packet(idea: dict[str, Any]) -> dict[str, Any]:
     """Return an approved fact packet, fetching the source text if necessary."""
     metadata = idea.get("metadata") if isinstance(idea.get("metadata"), dict) else {}
@@ -211,9 +234,21 @@ def _v2_fact_packet(idea: dict[str, Any]) -> dict[str, Any]:
     )
     if not isinstance(packet, dict):
         packet = {}
+    curated_facts = [
+        fact for fact in (metadata.get("facts") or idea.get("facts") or [])
+        if isinstance(fact, dict) and fact.get("statement")
+    ]
+    source_url = (
+        metadata.get("source_url")
+        or packet.get("source_url")
+        or idea.get("source_url")
+    )
+    # Fail fast: no curated facts and no source to retrieve means this story
+    # cannot be evidenced — move to the next queued idea without retries.
+    if not packet.get("facts") and not curated_facts and not source_url:
+        raise RuntimeError("V2 requires a non-empty fact_packet or curated facts with a source_url")
     if not packet.get("facts") or not packet.get("source_excerpt"):
-        packet = retrieve_fact_packet({**idea, **metadata,
-            "source_url": metadata.get("source_url") or packet.get("source_url") or idea.get("source_url")})
+        packet = retrieve_fact_packet({**idea, **metadata, "source_url": source_url})
     if not isinstance(packet, dict) or not packet.get("facts") or not packet.get("source_excerpt"):
         raise RuntimeError("V2 requires a retrieved fact packet before scriptwriting")
     # The live pre-v10 schema stores story-bank rows with source_type="news".
@@ -483,13 +518,7 @@ class Producer:
                 # Never loop-burn writer/reviewer calls on unsupported claims.
                 max_qa_repairs = 1
             qa_warnings = [str(x) for x in (qa.get("qa_warnings") or []) if str(x).strip()]
-            passed = (
-                bool(qa.get("passed"))
-                and score >= 80
-                and grounding >= 20
-                and not has_unsupported
-                and not hard
-            )
+            passed = _v2_qa_gate_passed(qa, package, fact_packet)
 
             # Track best valid attempt across original + repairs (never regress).
             is_valid_candidate = isinstance(package, dict) and not hard
@@ -544,15 +573,7 @@ class Producer:
             if best_package is not None and best_qa is not None:
                 bp_score = int(best_qa.get("score") or 0)
                 bp_grounding = int(best_qa.get("grounding") or 0)
-                bp_unsup = bool(best_qa.get("has_unsupported_number_or_fact"))
-                bp_hard = v2_hard_failures(best_package, fact_packet)
-                bp_passed = (
-                    bool(best_qa.get("passed"))
-                    and bp_score >= 80
-                    and bp_grounding >= 20
-                    and not bp_unsup
-                    and not bp_hard
-                )
+                bp_passed = _v2_qa_gate_passed(best_qa, best_package, fact_packet)
                 if bp_passed:
                     package, qa = best_package, best_qa
                     log.warning("V2 using best valid attempt after repairs: %s/100 grounding %s/25", bp_score, bp_grounding)
