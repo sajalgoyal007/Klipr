@@ -5,6 +5,7 @@ import {
   type Channel,
   type ControllerLog,
   type Draft,
+  type EngineHealth,
   type InfraStatus,
   type PublicSettings,
   type Snapshot,
@@ -13,10 +14,22 @@ import {
   type ViralIdea,
   type YouTubeChannelInfo,
 } from "./types";
+import { engineApiUrl, hasRemoteEngine } from "./engine";
 import { hasSupabaseEnv, supabaseAdmin } from "./supabase";
 
 const TABLE_MISSING_HINT =
   "The Klipr tables were not found. Run supabase/schema.sql (fresh install) or supabase/migration_v2.sql + migration_v3.sql + migration_v4.sql + migration_v5.sql + migration_v6.sql (upgrade) in the Supabase SQL Editor, then reload.";
+
+const DRAFT_COLUMNS =
+  "id,idea_id,title,description,tags,script,video_url,status,scheduled_for,youtube_video_id,video_mode,views,likes,comments,youtube_privacy_status,stats_synced_at,published_at,metadata,created_at";
+const IDEA_COLUMNS =
+  "id,source_video_id,title,status,views,velocity_multiplier,source_type,skip_reason,story_score,video_mode,voiceover_url,metadata,created_at";
+const CHANNEL_COLUMNS = "id,channel_id,channel_name,niche,avg_views,active,created_at";
+const BRAIN_COLUMNS =
+  "id,niche,topic_hash,topic_summary,winning_hook,source_type,performance_score,created_at";
+const LOG_COLUMNS = "id,draft_id,passed,quality_score,checks,reason,created_at";
+const HEALTH_ABORT_MS = 2500;
+const HEALTH_BUDGET_MS = 1400;
 
 function normalizeSourceType(value: unknown): SourceType {
   return value === "news" || value === "reddit" ? value : "youtube";
@@ -61,6 +74,7 @@ function emptySnapshot(error?: string): Snapshot {
     controllerLogs: [],
     youtubeChannel: null,
     infra: getInfra(),
+    engineHealth: null,
     serverTime: new Date().toISOString(),
   };
 }
@@ -81,6 +95,47 @@ function missingTable(error: { code?: string; message?: string } | null | undefi
   return error.code === "42P01" || /does not exist/i.test(error.message || "");
 }
 
+/** Best-effort Render /health probe; returns null instead of blocking the dashboard. */
+async function fetchEngineHealth(): Promise<EngineHealth | null> {
+  const url = hasRemoteEngine()
+    ? engineApiUrl("/health")
+    : "https://klipr-engine.onrender.com/health";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const probe = fetch(url, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(HEALTH_ABORT_MS),
+    })
+      .then(async (response) => {
+        if (!response.ok) return null;
+        const data = (await response.json()) as Record<string, unknown>;
+        const job = (data.job && typeof data.job === "object" ? data.job : {}) as Record<
+          string,
+          unknown
+        >;
+        return {
+          revision: typeof data.revision === "string" ? data.revision.slice(0, 40) : null,
+          busy: typeof data.busy === "boolean" ? data.busy : undefined,
+          autopilot: typeof data.autopilot === "boolean" ? data.autopilot : undefined,
+          v2_auto_publish:
+            typeof data.v2_auto_publish === "boolean" ? data.v2_auto_publish : undefined,
+          stage: typeof job.stage === "string" ? job.stage : null,
+        } satisfies EngineHealth;
+      })
+      .catch(() => null);
+    return await Promise.race([
+      probe,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), HEALTH_BUDGET_MS);
+      }),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function getSnapshot(): Promise<Snapshot> {
   if (!hasSupabaseEnv()) {
     return emptySnapshot(
@@ -97,22 +152,33 @@ export async function getSnapshot(): Promise<Snapshot> {
       channelsSettled,
       brainSettled,
       controllerSettled,
+      healthSettled,
     ] = await Promise.allSettled([
-      sb.from("settings").select("*").eq("id", 1).limit(1).maybeSingle(),
-      sb.from("drafts").select("*").order("created_at", { ascending: false }).limit(120),
-      sb.from("viral_ideas").select("*").order("created_at", { ascending: false }).limit(80),
-      sb.from("channels_to_watch").select("*").order("created_at", { ascending: false }),
+      sb
+        .from("settings")
+        .select("id,mode,daily_limit,auto_publish,v2_auto_publish,posting_slots,youtube_connected,video_mode,updated_at,youtube_tokens")
+        .eq("id", 1)
+        .limit(1)
+        .maybeSingle(),
+      sb.from("drafts").select(DRAFT_COLUMNS).order("created_at", { ascending: false }).limit(60),
+      sb.from("viral_ideas").select(IDEA_COLUMNS).order("created_at", { ascending: false }).limit(80),
+      sb
+        .from("channels_to_watch")
+        .select(CHANNEL_COLUMNS)
+        .order("created_at", { ascending: false })
+        .limit(100),
       // v2 tables. Missing until supabase/migration_v2.sql runs — degrade softly.
       sb
         .from("brain_memory")
-        .select("*")
+        .select(BRAIN_COLUMNS)
         .order("created_at", { ascending: false })
-        .limit(200),
+        .limit(100),
       sb
         .from("controller_logs")
-        .select("*")
+        .select(LOG_COLUMNS)
         .order("created_at", { ascending: false })
-        .limit(80),
+        .limit(60),
+      fetchEngineHealth(),
     ]);
 
     const settingsResult = settled(settingsSettled, "settings");
@@ -121,6 +187,7 @@ export async function getSnapshot(): Promise<Snapshot> {
     const channelsResult = settled(channelsSettled, "channels");
     const brainResult = settled(brainSettled, "brain_memory");
     const controllerResult = settled(controllerSettled, "controller_logs");
+    const engineHealth = settled(healthSettled, "engine_health");
 
     const coreErrors = [settingsResult, draftsResult, ideasResult, channelsResult]
       .map((r) => r?.error)
@@ -161,9 +228,11 @@ export async function getSnapshot(): Promise<Snapshot> {
 
     const ideas = (ideasResult?.data ?? []).map((row) => ({
       ...(row as ViralIdea),
+      // Transcripts are intentionally excluded from the dashboard feed to keep
+      // the snapshot small; no dashboard view renders full transcripts.
+      transcript: null,
       source_type: normalizeSourceType(row.source_type),
       skip_reason: row.skip_reason ?? null,
-      transcript: row.transcript ?? null,
       video_mode: normalizeVideoMode(row.video_mode),
       // Present only after supabase/migration_v5.sql; undefined hides the
       // "custom voiceover" affordance on older installs.
@@ -206,7 +275,7 @@ export async function getSnapshot(): Promise<Snapshot> {
 
     return {
       configured: true,
-      error: v2Missing
+      error: warnings.length ? warnings[0] : v2Missing
         ? "Run supabase/migration_v2.sql to enable the Central Brain memory and QA Controller feed."
         : undefined,
       settings,
@@ -217,6 +286,7 @@ export async function getSnapshot(): Promise<Snapshot> {
       controllerLogs,
       youtubeChannel: settings.youtube_connected ? youtubeInfoFromTokens(tokens) : null,
       infra: getInfra(),
+      engineHealth,
       serverTime: new Date().toISOString(),
     };
   } catch (error) {

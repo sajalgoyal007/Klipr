@@ -155,6 +155,8 @@ function buildMetadata(draft: Draft) {
       privacyStatus: "public",
       selfDeclaredMadeForKids: false,
       madeForKids: false,
+      // Matches engine/uploader.py disclosure for synthetic/cinematic/V2 renders.
+      containsSyntheticMedia: true,
     },
   };
 }

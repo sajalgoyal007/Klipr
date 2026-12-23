@@ -114,6 +114,15 @@ export interface InfraStatus {
   dashboardAuth: boolean;
 }
 
+/** Best-effort Render engine status; null when waking up or unreachable. */
+export interface EngineHealth {
+  revision?: string | null;
+  busy?: boolean;
+  autopilot?: boolean;
+  v2_auto_publish?: boolean;
+  stage?: string | null;
+}
+
 export interface Snapshot {
   /** Supabase env vars are present. */
   configured: boolean;
@@ -127,6 +136,8 @@ export interface Snapshot {
   controllerLogs: ControllerLog[];
   youtubeChannel: YouTubeChannelInfo | null;
   infra: InfraStatus;
+  /** Optional live Render /health snapshot; never blocks the dashboard. */
+  engineHealth?: EngineHealth | null;
   serverTime: string;
 }
 
