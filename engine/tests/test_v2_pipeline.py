@@ -1,3 +1,6 @@
+import base64
+import hashlib
+import io
 import sys
 import tempfile
 import unittest
@@ -6,11 +9,17 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch, ANY
 
+from PIL import Image
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import cloud_scout
 import llm
+import quota
+import stage_cache
+import uploader
 import v2_audio
 import v2_renderer
+import v2_visuals
 from api_server import StudioService
 from config import CFG
 from db import _metadata_tags, _normalize_row
@@ -852,6 +861,192 @@ class V2Tests(unittest.TestCase):
         self.assertNotIn("non-magnetic", joined_failures)
         self.assertNotIn("डेढ़ सौ", joined_failures)
         self.assertNotIn("एक सौ पचास", joined_failures)
+
+    def test_narration_and_plate_hash_determinism(self):
+        script = "आदित्य एलवन सूरज के पास L1 बिंदु पर तैनात है।"
+        expected_voice = hashlib.sha256(
+            f"gemini-3.8-flash-tts|Kore|{script}".encode("utf-8")
+        ).hexdigest()
+        self.assertEqual(stage_cache.narration_hash("gemini-3.8-flash-tts", "Kore", script), expected_voice)
+        self.assertNotEqual(
+            stage_cache.narration_hash("gemini-3.8-flash-tts", "Kore", script),
+            stage_cache.narration_hash("gemini-3.8-flash-tts", "Kore", script + " "),
+        )
+        self.assertNotEqual(
+            stage_cache.narration_hash("gemini-3.8-flash-tts", "Kore", script),
+            stage_cache.narration_hash("gemini-3.8-flash-tts", "Puck", script),
+        )
+        prompt = "ISRO observatory at dawn, wide shot"
+        ref_hash = stage_cache.raw_bytes_hash(b"reference-image-bytes")
+        expected_plate = hashlib.sha256(
+            f"{v2_visuals.KLEIN_MODEL}|720x1280|6200|{ref_hash}|{prompt}".encode("utf-8")
+        ).hexdigest()
+        self.assertEqual(
+            stage_cache.plate_hash(v2_visuals.KLEIN_MODEL, 720, 1280, 6200, ref_hash, prompt),
+            expected_plate,
+        )
+        self.assertNotEqual(
+            stage_cache.plate_hash(v2_visuals.KLEIN_MODEL, 720, 1280, 6200, ref_hash, prompt),
+            stage_cache.plate_hash(v2_visuals.KLEIN_MODEL, 512, 896, 6200, ref_hash, prompt),
+        )
+        self.assertNotEqual(
+            stage_cache.plate_hash(v2_visuals.KLEIN_MODEL, 720, 1280, 6200, ref_hash, prompt),
+            stage_cache.plate_hash(v2_visuals.KLEIN_MODEL, 720, 1280, 6200, "", prompt),
+        )
+
+    def test_balanced_profile_sizes_and_compact_reference(self):
+        cfg = replace(CFG, v2_visual_profile="balanced", v2_hero_size="720x1280")
+        profile = quota.visual_profile(cfg)
+        self.assertEqual(profile["hero"], (720, 1280))
+        self.assertEqual(profile["insert"], (512, 896))
+        self.assertLessEqual(max(profile["ref_max"], 0), 384)
+        hero_cfg = replace(cfg, v2_hero_size="864x1536")
+        self.assertEqual(quota.visual_profile(hero_cfg)["hero"], (864, 1536))
+
+        shots = [{"visual_prompt": f"wide view of ancient stepwell in scene {i}"} for i in range(6)]
+        shots[2]["visual_prompt"] = "close-up face of the same protagonist, natural proportions"
+        sizes = [v2_visuals.shot_size(shot, idx, len(shots), profile) for idx, shot in enumerate(shots)]
+        self.assertEqual(sizes[0], (720, 1280))  # hook
+        self.assertEqual(sizes[5], (720, 1280))  # reveal
+        self.assertEqual(sizes[2], (720, 1280))  # character continuity
+        for idx in (1, 3, 4):
+            self.assertEqual(sizes[idx], (512, 896), f"insert scene {idx + 1}")
+
+        with Image.new("RGB", (900, 900), (40, 60, 80)) as big:
+            buf = io.BytesIO()
+            big.save(buf, format="PNG")
+        files, _headers = v2_visuals.build_flux_multipart("a stepwell", reference_bytes=buf.getvalue())
+        self.assertIn("input_image_0", files)
+        with Image.open(io.BytesIO(files["input_image_0"][1])) as ref:
+            self.assertLessEqual(max(ref.size), 384)
+
+    def test_choose_visual_profile_thresholds(self):
+        economy_need, balanced_need = quota.balance_thresholds(CFG)
+        self.assertLess(economy_need, balanced_need)
+        self.assertEqual(quota.choose_visual_profile(balanced_need * 6, 2, CFG), "balanced")
+        self.assertEqual(quota.choose_visual_profile((economy_need + balanced_need) / 2 * 2, 2, CFG), "economy")
+        self.assertEqual(quota.choose_visual_profile(0, 1, CFG), "economy")
+        self.assertEqual(quota.choose_visual_profile(None, 1, CFG), "balanced")
+        self.assertLess(
+            quota.estimate_short_neurons("balanced", config=CFG),
+            quota.estimate_short_neurons("premium", config=CFG),
+        )
+
+    def test_narration_cache_reuses_valid_voice_and_counts_tts_requests(self):
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as handle:
+            handle.setnchannels(1)
+            handle.setsampwidth(2)
+            handle.setframerate(24_000)
+            handle.writeframes(b"\x00" * (24_000 * 2 * 4))  # 4s mono WAV
+        body = {"steps": [{"content": [{"data": base64.b64encode(buf.getvalue()).decode("ascii")}]}]}
+        response = Mock(status_code=200)
+        response.json.return_value = body
+        script = "आदित्य एलवन सूरज के पास L1 बिंदु पर तैनात है और सौर तूफानों का अध्ययन करता है।"
+        cfg = replace(CFG, gemini_api_key="test-only", v2_stage_cache_enabled=True)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with patch.object(v2_audio.requests, "post", return_value=response) as post:
+                stats1 = {}
+                voice1 = v2_audio.synthesize_v2_voice(script, root / "voice1.wav", cfg, cache_dir=root / "cache", stats=stats1)
+                self.assertEqual(voice1["tts_requests"], 1)
+                self.assertFalse(voice1["cache_hit"])
+                self.assertEqual(stats1["tts_requests"], 1)
+                stats2 = {}
+                voice2 = v2_audio.synthesize_v2_voice(script, root / "voice2.wav", cfg, cache_dir=root / "cache", stats=stats2)
+                self.assertEqual(voice2["tts_requests"], 0)
+                self.assertTrue(voice2["cache_hit"])
+                self.assertEqual(post.call_count, 1)
+                voice3 = v2_audio.synthesize_v2_voice(script + " नया वाक्य।", root / "voice3.wav", cfg, cache_dir=root / "cache")
+                self.assertEqual(voice3["tts_requests"], 1)
+                self.assertEqual(post.call_count, 2)
+
+    def test_plate_stage_cache_reuses_only_matching_inputs(self):
+        buf = io.BytesIO()
+        with Image.new("RGB", (512, 896), (37, 51, 73)) as plate:
+            plate.save(buf, format="PNG")
+        png = buf.getvalue()
+        response = Mock(status_code=200, content=png, headers={"content-type": "image/png"})
+        shots = [{"visual_prompt": f"ancient observatory courtyard, view {i}"} for i in range(6)]
+        cfg = replace(CFG, v2_stage_cache_enabled=True)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with patch.object(v2_visuals.requests, "post", return_value=response) as post, \
+                 patch.object(v2_visuals, "_checkpoint"):
+                stats1 = {}
+                images1, _ = v2_visuals.generate_scene_images(shots, root / "run1", cfg, cache_dir=root / "cache", stats=stats1)
+                self.assertEqual(len(images1), 6)
+                self.assertEqual(stats1["flux_requests"], 6)
+                self.assertEqual(stats1["plate_cache_hits"], 0)
+                stats2 = {}
+                v2_visuals.generate_scene_images(shots, root / "run2", cfg, cache_dir=root / "cache", stats=stats2)
+                self.assertEqual(stats2["flux_requests"], 0)
+                self.assertEqual(stats2["plate_cache_hits"], 6)
+                self.assertEqual(post.call_count, 6)
+                shots[2] = dict(shots[2], visual_prompt="brass telescope inside a stone dome")
+                stats3 = {}
+                v2_visuals.generate_scene_images(shots, root / "run3", cfg, cache_dir=root / "cache", stats=stats3)
+                self.assertEqual(stats3["flux_requests"], 1)
+                self.assertEqual(stats3["plate_cache_hits"], 5)
+
+    def test_groq_429_honours_retry_after_and_records_headers(self):
+        rate = Mock(status_code=429, headers={"Retry-After": "2", "x-ratelimit-remaining-requests": "0"})
+        ok = Mock(status_code=200, headers={"x-ratelimit-remaining-requests": "30"})
+        ok.json.return_value = {"choices": [{"message": {"content": '{"ok": true}'}}]}
+        with patch.object(llm.requests, "post", side_effect=[rate, ok]), \
+             patch.object(llm.time, "sleep") as sleep:
+            data = llm._groq_v2_chat(
+                [{"role": "user", "content": "hi"}],
+                replace(CFG, groq_api_key="test-only"),
+                schema=None,
+            )
+        self.assertEqual(data, {"ok": True})
+        sleep.assert_called_once_with(2.0)
+        self.assertEqual(llm.last_groq_headers()["x-ratelimit-remaining-requests"], "30")
+        self.assertEqual(llm._v2_retry_delay(rate, 0), 2.0)
+        self.assertEqual(llm._v2_retry_delay(Mock(headers={"Retry-After": "999"}), 0), 60.0)
+
+    def test_quota_ledger_writes_controller_logs(self):
+        db = Mock()
+        with patch("db.Database", return_value=db):
+            quota.record_quota_ledger(
+                {"stage": "v2_quota_ledger", "estimated_neurons": 12.34, "tts_requests": 1},
+                CFG,
+            )
+        row = db.client.table.return_value.insert.call_args[0][0]
+        self.assertEqual(row["checks"]["v2_quota_ledger"]["estimated_neurons"], 12.34)
+        self.assertEqual(row["checks"]["v2_quota_ledger"]["tts_requests"], 1)
+
+    def test_v2_upload_payload_declares_synthetic_media(self):
+        draft = {
+            "id": 7,
+            "title": "Aditya-L1 at Sun-Earth L1",
+            "description": "ISRO solar mission",
+            "video_mode": "cinematic_story",
+            "tags": ["v2", "cinematic_story", "isro"],
+            "status": "review",
+        }
+        meta = uploader.build_upload_metadata(draft)
+        self.assertIs(meta["status"]["containsSyntheticMedia"], True)
+        self.assertEqual(meta["status"]["privacyStatus"], "public")
+        self.assertNotIn("v2", meta["snippet"]["tags"])
+
+        db = Mock()
+        db.get_settings.return_value = {
+            "auto_publish": True, "mode": "autopilot", "youtube_connected": True,
+        }
+        db.client.table.return_value.update.return_value.eq.return_value.is_.return_value.is_.return_value.in_.return_value.execute.return_value.data = [draft]
+        init = Mock(ok=True, headers={"location": "https://upload.example/session"})
+        put = Mock(ok=True)
+        put.json.return_value = {"id": "abc123"}
+        with patch.object(uploader, "_valid_access_token", return_value="fake-token"), \
+             patch.object(uploader, "_video_bytes", return_value=b"x" * 20_000), \
+             patch.object(uploader.requests, "post", return_value=init) as post, \
+             patch.object(uploader.requests, "put", return_value=put):
+            result = uploader.publish_draft(db, draft, allow_v2=True)
+        self.assertTrue(result["published"])
+        sent = post.call_args.kwargs["json"]
+        self.assertIs(sent["status"]["containsSyntheticMedia"], True)
 
 
 if __name__ == "__main__":

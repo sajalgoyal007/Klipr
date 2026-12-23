@@ -38,6 +38,7 @@ import requests
 
 from config import CFG, Config
 from hindi import clean_hindi, hindi_caption, hindi_label, is_hindi, spoken_hindi
+from quota import groq_rate_headers, retry_after_seconds
 from utils import clamp, truncate
 
 log = logging.getLogger("klipr.llm")
@@ -3330,10 +3331,12 @@ def score_quality(
 # lock so no two Groq calls are ever in flight at the same time.
 # ---------------------------------------------------------------------------
 
-_GROQ_LOCK = threading.Lock()
+_GROQ_LOCK = threading.RLock()  # reentrant: header recording runs inside the chat lock
 _V2_GROQ_LOCK = _GROQ_LOCK  # explicit alias for callers inspecting the gate
 _V2_GROQ_MAX_RETRIES = 2  # initial attempt + 2 retries
 _V2_RETRYABLE_STATUSES = (429, 503)
+_MAX_RETRY_AFTER_SECONDS = 60.0  # cap pathological Retry-After; then use backup
+_LAST_GROQ_HEADERS: dict[str, str] = {}
 
 
 class _GroqUnavailable(RuntimeError):
@@ -3344,6 +3347,26 @@ class _GroqUnavailable(RuntimeError):
         self.status = status
 
 
+def last_groq_headers() -> dict[str, str]:
+    """Snapshot of rate-limit headers from the latest Groq V2 response."""
+    with _GROQ_LOCK:
+        return dict(_LAST_GROQ_HEADERS)
+
+
+def _record_groq_response(response: Any) -> None:
+    """Capture Groq rate-limit headers (never credentials) for the usage ledger."""
+    headers = groq_rate_headers(response)
+    if not headers:
+        return
+    status = _v2_status(response)
+    with _GROQ_LOCK:
+        _LAST_GROQ_HEADERS.clear()
+        _LAST_GROQ_HEADERS.update(headers)
+    log.info("V2_QUOTA groq_status=%s %s", status, " ".join(f"{k}={v}" for k, v in headers.items()))
+    if status == 429:
+        log.warning("V2 Groq 429 rate-limited; honouring Retry-After before backup fallback")
+
+
 def _v2_status(response: Any) -> int:
     try:
         return int(getattr(response, "status_code", 200) or 200)
@@ -3352,18 +3375,13 @@ def _v2_status(response: Any) -> int:
 
 
 def _v2_retry_delay(response: Any, attempt: int) -> float:
-    """Honour Retry-After; fall back to short backoff (3s, 8s)."""
-    headers = getattr(response, "headers", None) or {}
-    raw = None
-    try:
-        raw = headers.get("Retry-After") or headers.get("retry-after")
-    except AttributeError:
-        raw = None
+    """Honour Retry-After (capped at 60s); fall back to short backoff (3s, 8s)."""
+    raw = retry_after_seconds(response)
     if raw is not None:
-        try:
-            return max(0.0, float(str(raw).strip()))
-        except (TypeError, ValueError):
-            pass
+        if raw <= _MAX_RETRY_AFTER_SECONDS:
+            return raw
+        log.warning("V2 Retry-After=%.0fs capped at %.0fs before backup fallback", raw, _MAX_RETRY_AFTER_SECONDS)
+        return _MAX_RETRY_AFTER_SECONDS
     return 3.0 if attempt <= 0 else 8.0
 
 
@@ -3489,11 +3507,13 @@ def _groq_v2_chat(
                 response = requests.post(
                     url, headers=headers, json=payload, timeout=config.llm_timeout
                 )
-            except requests.RequestException:
+            except requests.RequestException as exc:
+                _record_groq_response(getattr(exc, "response", None))
                 if attempt < _V2_GROQ_MAX_RETRIES:
                     time.sleep(1 + attempt)
                     continue
                 raise
+            _record_groq_response(response)
             status = _v2_status(response)
             if status in _V2_RETRYABLE_STATUSES:
                 if attempt < _V2_GROQ_MAX_RETRIES:

@@ -375,6 +375,26 @@ class Config:
     scene_cut_max: float = field(default_factory=lambda: _env_float("SCENE_CUT_MAX", 3.5))
     music_volume: float = field(default_factory=lambda: _env_float("MUSIC_VOLUME", 0.09))
 
+    # V2 visual resolution budget and credit ledger.
+    # `balanced` renders hook/reveal/character plates at V2_HERO_SIZE (720x1280
+    # default, tile-aligned 864x1536 optional) and secondary inserts at 512x896.
+    v2_visual_profile: str = field(
+        default_factory=lambda: _env("V2_VISUAL_PROFILE", "balanced").lower()
+    )
+    v2_hero_size: str = field(default_factory=lambda: _env("V2_HERO_SIZE", "720x1280"))
+    v2_daily_neuron_budget: float = field(
+        default_factory=lambda: _env_float("V2_DAILY_NEURON_BUDGET", 10_000)
+    )
+    v2_balanced_neuron_threshold: float = field(
+        default_factory=lambda: _env_float("V2_BALANCED_NEURON_THRESHOLD", 0)
+    )
+    v2_economy_neuron_threshold: float = field(
+        default_factory=lambda: _env_float("V2_ECONOMY_NEURON_THRESHOLD", 0)
+    )
+    v2_stage_cache_enabled: bool = field(
+        default_factory=lambda: _env_bool("V2_STAGE_CACHE_ENABLED", True)
+    )
+
     # Behaviour
     velocity_threshold: float = field(
         default_factory=lambda: _env_float("VELOCITY_THRESHOLD", 3.0)

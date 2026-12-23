@@ -81,6 +81,37 @@ def public_youtube_tags(tags: list[Any] | None) -> list[str]:
     return out[:12]
 
 
+def build_upload_metadata(
+    draft: dict[str, Any], *, allow_v2: bool = False, is_v2: bool | None = None
+) -> dict[str, Any]:
+    """Build the YouTube ``videos.insert`` payload for one Short.
+
+    V2 realistic/cinematic AI Shorts declare ``containsSyntheticMedia: true``
+    in ``status`` as required by YouTube's synthetic-media disclosure policy.
+    """
+    from api_server import _is_v2_draft
+
+    v2 = bool(is_v2 if is_v2 is not None else (allow_v2 or _is_v2_draft(draft)))
+    description = str(draft.get("description") or "").strip()
+    if "#shorts" not in description.lower():
+        description = (description + "\n\n#Shorts").strip()
+    status: dict[str, Any] = {
+        "privacyStatus": "public",
+        "selfDeclaredMadeForKids": False,
+    }
+    if v2:
+        status["containsSyntheticMedia"] = True
+    return {
+        "snippet": {
+            "title": str(draft.get("title") or "Klipr Short")[:100],
+            "description": description[:5000],
+            "tags": public_youtube_tags(draft.get("tags") or []),
+            "categoryId": "22",
+        },
+        "status": status,
+    }
+
+
 def publish_draft(db: Database, draft: dict[str, Any], *, allow_v2: bool = False) -> dict[str, Any]:
     from api_server import _is_v2_draft, _is_review_only
     if not allow_v2 and (_is_v2_draft(draft) or _is_review_only(draft)):
@@ -109,19 +140,7 @@ def publish_draft(db: Database, draft: dict[str, Any], *, allow_v2: bool = False
         "id", draft["id"]).is_("publication_claim", "null").is_("youtube_video_id", "null").in_("status", statuses).execute().data
     if not claimed:
         return {"published": False, "reason": "publication already claimed"}
-    description = str(draft.get("description") or "").strip()
-    if "#shorts" not in description.lower():
-        description = (description + "\n\n#Shorts").strip()
-    tags = public_youtube_tags(draft.get("tags") or [])
-    metadata = {
-        "snippet": {
-            "title": str(draft.get("title") or "Klipr Short")[:100],
-            "description": description[:5000],
-            "tags": tags,
-            "categoryId": "22",
-        },
-        "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False},
-    }
+    metadata = build_upload_metadata(draft, allow_v2=allow_v2)
     session = requests.post(UPLOAD_ENDPOINT, headers={
         "Authorization": f"Bearer {access_token}",
         "Content-Type": "application/json; charset=UTF-8",

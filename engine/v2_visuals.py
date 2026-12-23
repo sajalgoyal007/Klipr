@@ -2,8 +2,8 @@
 
 Only authenticated Cloudflare Workers AI endpoints are used. There is no
 Hugging Face route and no anonymous queue in this module. One scene plate is
-generated at a time; the first plate supplies a 448x448 subject reference for
-the remaining shots so the story reads as one film.
+generated at a time; the first plate supplies a compact 384x384 subject
+reference for continuity shots so each reference fits in one input tile.
 """
 
 from __future__ import annotations
@@ -23,6 +23,8 @@ import requests
 from PIL import Image
 
 from config import CFG, Config
+from quota import estimate_flux_neurons, visual_profile
+from stage_cache import StageCache, plate_hash, raw_bytes_hash
 
 log = logging.getLogger("klipr.v2_visuals")
 
@@ -144,20 +146,23 @@ def _flux_url(model: str, config: Config = CFG) -> str:
     return f"{_FLUX_BASE}/{account}/ai/run/{model}"
 
 
-def _normalize_reference(reference_bytes: bytes | None) -> bytes | None:
-    """Downscale an image to at most 512x512 before attaching it as a reference."""
+def _normalize_reference(
+    reference_bytes: bytes | None, max_side: int = 384
+) -> bytes | None:
+    """Downscale an image to <=384x384 so each reference fits in 1 input tile."""
     if not reference_bytes:
         return None
+    side = max(128, min(384, int(max_side)))
     try:
         with Image.open(io.BytesIO(reference_bytes)) as image:
             image.load()
-            image.thumbnail((512, 512), Image.Resampling.LANCZOS)
+            image.thumbnail((side, side), Image.Resampling.LANCZOS)
             buffer = io.BytesIO()
             image.convert("RGB").save(buffer, format="PNG")
             return buffer.getvalue()
     except Exception as exc:  # a bad reference must not abort the whole story
         log.warning("Could not normalize FLUX reference image (%s)", exc)
-        return bytes(reference_bytes)[: 512 * 512 * 4]
+        return bytes(reference_bytes)[: side * side * 4]
 
 
 def build_flux_multipart(
@@ -170,9 +175,10 @@ def build_flux_multipart(
     """Build ``(files, headers)`` for a Cloudflare FLUX multipart POST.
 
     Text fields use ``(None, value)`` tuples so ``requests`` sends them as plain
-    form fields, and the optional reference is a 512x512-capped PNG part named
-    ``input_image_0``. ``steps`` is deliberately never sent: FLUX.2 Klein picks
-    its own schedule and rejects the old Schnell parameter.
+    form fields, and the optional reference is a 384x384-capped PNG part named
+    ``input_image_0`` (one Cloudflare input tile). ``steps`` is deliberately
+    never sent: FLUX.2 Klein picks its own schedule and rejects the old Schnell
+    parameter.
     """
     token = _cf_value("cf_api_token", CFG)
     headers = {
@@ -363,10 +369,51 @@ def _should_use_reference(shot: dict, index: int) -> bool:
     return wants_face and not is_wide_object
 
 
+def is_hero_shot(shot: dict, index: int, total: int) -> bool:
+    """Hook, reveal and character-continuity shots keep the hero resolution."""
+    if index == 0 or index == total - 1:
+        return True
+    if _should_use_reference(shot, index):
+        return True
+    text = " ".join(
+        str(shot.get(k) or "")
+        for k in ("visual_prompt", "image_prompt", "scene_prompt", "prompt", "keywords", "visual", "caption")
+    ).lower()
+    return any(k in text for k in (
+        "reveal", "climax", "same protagonist", "same character", "same face",
+        "portrait", "hero shot", "close-up face",
+    ))
+
+
+def shot_size(
+    shot: dict, index: int, total: int, profile: dict[str, Any]
+) -> tuple[int, int]:
+    """Pick hero or compact insert dimensions for one shot."""
+    return tuple(profile["hero"] if is_hero_shot(shot, index, total) else profile["insert"])
+
+
 def _generate_one(
-    prompt: str, seed: int, reference_bytes: bytes | None, config: Config
-) -> tuple[bytes, str]:
-    """Generate one plate on Klein, falling back to Schnell on any error."""
+    prompt: str,
+    width: int,
+    height: int,
+    seed: int,
+    reference_bytes: bytes | None,
+    config: Config,
+    *,
+    cache: StageCache | None = None,
+    ref_hash: str = "",
+) -> tuple[bytes, str, bool, int]:
+    """Generate one plate on Klein, falling back to Schnell on any error.
+
+    Returns ``(payload, model, cache_hit, flux_requests)``. A valid cached
+    plate keyed by model|WxH|seed|ref_hash|prompt skips the network entirely.
+    """
+    cache = cache or StageCache(None)
+    for model in (KLEIN_MODEL, SCHNELL_MODEL):
+        cached = cache.get_plate(plate_hash(model, width, height, seed, ref_hash, prompt))
+        if cached is not None:
+            return cached.read_bytes(), model, True, 0
+
     account = _cf_value("cf_account_id", config)
     token = _cf_value("cf_api_token", config)
     if not account or not token:
@@ -376,19 +423,21 @@ def _generate_one(
         )
     timeout = max(30, int(getattr(config, "web_ai_timeout", 90) or 90))
     errors: list[str] = []
+    requests_made = 0
     for model in (KLEIN_MODEL, SCHNELL_MODEL):
         files, _headers = build_flux_multipart(
-            prompt, width=864, height=1536, seed=seed, reference_bytes=reference_bytes
+            prompt, width=width, height=height, seed=seed, reference_bytes=reference_bytes
         )
         headers = {
             "Authorization": f"Bearer {token}",
             "Accept": "application/json, image/png",
         }
         try:
+            requests_made += 1
             response = requests.post(
                 _flux_url(model, config), headers=headers, timeout=timeout,
                 **({"files": files} if model == KLEIN_MODEL else {"json": {
-                    "prompt": prompt, "width": 864, "height": 1536, "seed": seed}})
+                    "prompt": prompt, "width": width, "height": height, "seed": seed}})
             )
         except requests.RequestException as exc:
             errors.append(f"{model}: {type(exc).__name__}")
@@ -397,7 +446,7 @@ def _generate_one(
             errors.append(f"{model}: HTTP {response.status_code}")
             continue
         try:
-            return extract_image_bytes(response), model
+            return extract_image_bytes(response), model, False, requests_made
         except ValueError as exc:
             errors.append(f"{model}: {exc}")
     raise RuntimeError("Cloudflare FLUX failed for scene: " + "; ".join(errors)[:400])
@@ -421,33 +470,56 @@ def _save_scene(payload: bytes, workdir: Path, index: int) -> Path:
     return target
 
 
-def _save_reference(image_path: Path, destination: Path) -> None:
-    """Crop a 448x448 square around the main subject and save it as PNG."""
+def _save_reference(image_path: Path, destination: Path, side: int = 384) -> None:
+    """Crop a compact square around the main subject and save it as PNG."""
+    side = max(128, min(384, int(side)))
     with Image.open(image_path) as image:
         image.load()
         width, height = image.size
-        side = min(width, height)
-        left = max(0, (width - side) // 2)
+        crop_side = min(width, height)
+        left = max(0, (width - crop_side) // 2)
         # The subject normally sits in the upper half of a 9:16 plate.
-        top = max(0, min(height - side, int(height * 0.20)))
-        crop = image.crop((left, top, left + side, top + side))
-        crop = crop.convert("RGB").resize((448, 448), Image.Resampling.LANCZOS)
+        top = max(0, min(height - crop_side, int(height * 0.20)))
+        crop = image.crop((left, top, left + crop_side, top + crop_side))
+        crop = crop.convert("RGB").resize((side, side), Image.Resampling.LANCZOS)
         crop.save(destination, format="PNG")
         crop.close()
 
 
 def generate_scene_images(
-    shots: list[dict], workdir: Path, config: Config = CFG
+    shots: list[dict],
+    workdir: Path,
+    config: Config = CFG,
+    *,
+    cache_dir: Path | None = None,
+    profile: str | None = None,
+    stats: dict[str, Any] | None = None,
 ) -> tuple[list[Path], str]:
-    """Generate one FLUX plate per shot, sequentially, with a shared subject ref.
+    """Generate one FLUX plate per shot, sequentially, with a compact subject ref.
 
-    Shot 1 is generated first and its 448x448 subject crop is passed as
-    ``input_image_0`` for every later shot. Only authenticated Cloudflare
-    endpoints are contacted; a failed Klein call retries the same shot on
-    Schnell before the whole step is declared failed.
+    Shot 1 is generated first and its 384x384 subject crop is passed as
+    ``input_image_0`` for explicit character-continuity shots. Resolution follows
+    the adaptive visual profile (balanced: 720x1280 hero / 512x896 inserts).
+    Valid same-idea plates are reused from the content-addressed stage cache.
     """
     workdir.mkdir(parents=True, exist_ok=True)
     shots = [shot if isinstance(shot, dict) else {} for shot in (shots or [])]
+    prof = visual_profile(config, profile)
+    cache = StageCache(cache_dir) if (
+        cache_dir is not None and getattr(config, "v2_stage_cache_enabled", True)
+    ) else StageCache(None)
+    if stats is not None:
+        stats.update({
+            "profile": prof["name"],
+            "hero_size": f"{prof['hero'][0]}x{prof['hero'][1]}",
+            "insert_size": f"{prof['insert'][0]}x{prof['insert'][1]}",
+            "ref_max": prof["ref_max"],
+            "plates": 0,
+            "plate_cache_hits": 0,
+            "flux_requests": 0,
+            "estimated_neurons": 0.0,
+            "estimated_full_neurons": 0.0,
+        })
     if not shots:
         return [], "v2_visuals: no shots, no images generated"
 
@@ -460,35 +532,55 @@ def generate_scene_images(
         _checkpoint(f"plate_{index + 1}_generate_start", scene=index + 1)
         use_reference = _should_use_reference(shot, index)
         prompt = _shot_prompt(shot, index, style_text, use_reference=use_reference)
-        reference_bytes = (
-            reference_path.read_bytes()
-            if use_reference and reference_path.exists() else None
+        width, height = shot_size(shot, index, len(shots), prof)
+        reference_bytes = _normalize_reference(
+            reference_path.read_bytes() if use_reference and reference_path.exists() else None,
+            prof["ref_max"],
         )
-        payload, model = _generate_one(
-            prompt, _shot_seed(shot, index), reference_bytes, config
+        ref_hash = raw_bytes_hash(reference_bytes)
+        seed = _shot_seed(shot, index)
+        payload, model, cache_hit, requests_made = _generate_one(
+            prompt, width, height, seed, reference_bytes, config,
+            cache=cache, ref_hash=ref_hash,
         )
         image_path = _save_scene(payload, workdir, index)
+        if not cache_hit:
+            cache.put_plate(plate_hash(model, width, height, seed, ref_hash, prompt), image_path)
+        neurons = estimate_flux_neurons(width, height, ref_count=1 if reference_bytes else 0)
         del payload
         del reference_bytes
         gc.collect()
         images.append(image_path)
         engines.append("flux-2-klein-4b" if "klein" in model else "flux-1-schnell")
         if index == 0:
-            _save_reference(image_path, reference_path)
-        _checkpoint(f"plate_{index + 1}_generate_done", scene=index + 1, model=model)
-        log.info("V2 scene %s generated with %s (reference=%s)", index + 1, model, use_reference)
+            _save_reference(image_path, reference_path, side=prof["ref_max"])
+        if stats is not None:
+            stats["plates"] += 1
+            stats["plate_cache_hits"] += int(cache_hit)
+            stats["flux_requests"] += requests_made
+            stats["estimated_neurons"] = round(float(stats["estimated_neurons"]) + (0.0 if cache_hit else neurons), 2)
+            stats["estimated_full_neurons"] = round(float(stats["estimated_full_neurons"]) + neurons, 2)
+        _checkpoint(f"plate_{index + 1}_generate_done", scene=index + 1, model=model, size=f"{width}x{height}", cache_hit=cache_hit)
+        log.info(
+            "V2 scene %s (%sx%s) %s with %s (reference=%s, cache_hit=%s)",
+            index + 1, width, height,
+            "reused" if cache_hit else "generated", model, use_reference, cache_hit,
+        )
 
     summary = (
         f"v2_visuals: {len(images)} sequential Cloudflare FLUX plates, "
+        f"profile={prof['name']}, hero={prof['hero'][0]}x{prof['hero'][1]}, "
+        f"insert={prof['insert'][0]}x{prof['insert'][1]}, "
         f"style={style_name}, models={','.join(sorted(set(engines)))}, "
         f"klein={engines.count('flux-2-klein-4b')}, "
         f"schnell_fallback={engines.count('flux-1-schnell')}, "
-        f"reference=selective_face_continuity_only"
+        f"cache_hits={stats.get('plate_cache_hits', 0) if stats is not None else 0}, "
+        f"reference=compact_{prof['ref_max']}px_selective_face_continuity_only"
     )
     return images, summary
 
 
 __all__ = [
     "KLEIN_MODEL", "SCHNELL_MODEL", "build_flux_multipart",
-    "extract_image_bytes", "generate_scene_images",
+    "extract_image_bytes", "is_hero_shot", "shot_size", "generate_scene_images",
 ]

@@ -14,6 +14,7 @@ import binascii
 import logging
 import math
 import re
+import shutil
 import time
 import unicodedata
 import wave
@@ -26,6 +27,7 @@ import requests
 
 from config import CFG, Config
 from media import probe_duration
+from stage_cache import StageCache, narration_hash
 from utils import run_command
 
 try:  # edge-tts is a declared dependency but keep imports side-effect free
@@ -329,20 +331,70 @@ def _edge_fallback(script: str, destination: Path, config: Config) -> dict[str, 
 
 
 def synthesize_v2_voice(
-    script: str, destination: Path, config: Config = CFG
+    script: str,
+    destination: Path,
+    config: Config = CFG,
+    *,
+    cache_dir: Path | None = None,
+    stats: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Speak the exact script with Gemini 3.8 Flash TTS (Edge as last resort).
 
-    The returned dict always has ``path``, ``engine``, ``model`` and
-    ``boundaries``. Style directions are sent as ``speech_metadata`` only; the
-    transcript part is byte-for-byte the approved script.
+    One continuous request per Short; a content-addressed stage cache keyed by
+    sha256(model|voice|script) skips regeneration on retry/resume in the same
+    idea workspace. The returned dict always has ``path``, ``engine``,
+    ``model``, ``boundaries``, ``tts_requests`` and ``cache_hit``. Style
+    directions are sent as ``speech_metadata`` only; the spoken transcript is
+    byte-for-byte the approved script.
     """
     script = " ".join(str(script or "").split())
     if not script:
         raise RuntimeError("Cannot synthesize an empty voiceover")
     destination.parent.mkdir(parents=True, exist_ok=True)
+    cache = StageCache(cache_dir) if (
+        cache_dir is not None and getattr(config, "v2_stage_cache_enabled", True)
+    ) else StageCache(None)
     key = _gemini_key(config)
     errors: list[str] = []
+    tts_requests = 0
+
+    # Cache lookup follows the exact generation order so model/voice never change.
+    for model in GEMINI_TTS_MODELS:
+        for voice in GEMINI_VOICES:
+            hit = cache.get_voice(narration_hash(model, voice, script))
+            if hit is None:
+                continue
+            cached_path, meta = hit
+            shutil.copy2(cached_path, destination)
+            boundaries = list(meta.get("boundaries") or [])
+            log.info(
+                "V2 voice cache hit: %s/%s, %.1f KB, %s boundaries (tts_requests=0)",
+                model, voice, destination.stat().st_size / 1024, len(boundaries),
+            )
+            result = {
+                "path": destination, "engine": "gemini", "model": model,
+                "voice": voice, "boundaries": boundaries,
+                "tts_requests": 0, "cache_hit": True, "narration_segments": 1,
+            }
+            if stats is not None:
+                stats.update({"tts_requests": 0, "cache_hit": True, "tts_engine": "gemini", "tts_model": model})
+            return result
+
+    edge_key = narration_hash("edge-tts", EDGE_VOICE, script)
+    edge_hit = cache.get_voice(edge_key)
+    if edge_hit is not None:
+        cached_path, meta = edge_hit
+        shutil.copy2(cached_path, destination)
+        boundaries = list(meta.get("boundaries") or [])
+        log.info("V2 voice cache hit: edge-tts %s (tts_requests=0)", EDGE_VOICE)
+        result = {
+            "path": destination, "engine": "edge-tts", "model": EDGE_VOICE,
+            "boundaries": boundaries, "edge_boundary_error": "",
+            "tts_requests": 0, "cache_hit": True, "narration_segments": 1,
+        }
+        if stats is not None:
+            stats.update({"tts_requests": 0, "cache_hit": True, "tts_engine": "edge-tts", "tts_model": EDGE_VOICE})
+        return result
 
     if key:
         timeout = max(45, int(getattr(config, "llm_timeout", 90) or 90))
@@ -350,6 +402,7 @@ def synthesize_v2_voice(
         for model in GEMINI_TTS_MODELS:
             for voice in GEMINI_VOICES:
                 try:
+                    tts_requests += 1
                     response = requests.post(
                         GEMINI_INTERACTIONS_URL,
                         headers=headers,
@@ -376,16 +429,25 @@ def synthesize_v2_voice(
                     continue
                 _write_audio_bytes(audio, destination, config)
                 boundaries = _extract_interaction_boundaries(body)
-                log.info(
-                    "V2 voice: %s/%s, %.1f KB, %s boundaries",
-                    model, voice, destination.stat().st_size / 1024, len(boundaries),
+                cache.put_voice(
+                    narration_hash(model, voice, script), destination,
+                    model=model, voice=voice, boundaries=boundaries,
                 )
-                return {
-                    "path": destination,
-                    "engine": "gemini",
-                    "model": model,
-                    "boundaries": boundaries,
+                log.info(
+                    "V2 voice: %s/%s, %.1f KB, %s boundaries, tts_requests=%s (1 continuous narration)",
+                    model, voice, destination.stat().st_size / 1024, len(boundaries), tts_requests,
+                )
+                if tts_requests != 1:
+                    log.warning("V2 TTS used %s requests for one Short (expected 1)", tts_requests)
+                result = {
+                    "path": destination, "engine": "gemini", "model": model,
+                    "voice": voice, "boundaries": boundaries,
+                    "tts_requests": tts_requests, "cache_hit": False,
+                    "narration_segments": 1,
                 }
+                if stats is not None:
+                    stats.update({"tts_requests": tts_requests, "cache_hit": False, "tts_engine": "gemini", "tts_model": model})
+                return result
     else:
         errors.append("GEMINI_API_KEY is not configured")
 
@@ -393,7 +455,18 @@ def synthesize_v2_voice(
         "Gemini 3.8 TTS failed (%s) — falling back to %s",
         "; ".join(errors)[:300], EDGE_VOICE,
     )
-    return _edge_fallback(script, destination, config)
+    result = _edge_fallback(script, destination, config)
+    tts_requests += 1
+    cache.put_voice(
+        edge_key, destination, model="edge-tts", voice=EDGE_VOICE,
+        boundaries=result.get("boundaries") or [],
+    )
+    result["tts_requests"] = tts_requests
+    result["cache_hit"] = False
+    result["narration_segments"] = 1
+    if stats is not None:
+        stats.update({"tts_requests": tts_requests, "cache_hit": False, "tts_engine": "edge-tts", "tts_model": EDGE_VOICE})
+    return result
 
 
 def _norm_word(value: Any) -> str:

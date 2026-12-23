@@ -50,6 +50,7 @@ from llm import (
     V2_WRITER_MODEL,
     generate_package,
     generate_v2_package,
+    last_groq_headers,
     score_quality,
     score_v2_quality,
     v2_hard_failures,
@@ -62,7 +63,13 @@ from media import (
     synthesize_voice,
     transcribe_words,
 )
+from quota import (
+    choose_visual_profile,
+    daily_remaining_neurons,
+    record_quota_ledger,
+)
 from render import render_video
+from stage_cache import workspace_cache
 from utils import setup_logging, truncate, utc_now
 from web_renderer import render_web_story
 from studio_jobs import progress
@@ -434,6 +441,7 @@ class Producer:
         best_score = -1
         best_grounding = -1
         qa_repairs_used = 0
+        max_qa_repairs = 2  # unsupported factual claims allow at most one repair
         structural_retries = 0
         while True:  # structural retries are separate from QA-repair attempts
             try:
@@ -471,6 +479,9 @@ class Producer:
             score = int(qa.get("score") or 0)
             grounding = int(qa.get("grounding") or 0)
             has_unsupported = bool(qa.get("has_unsupported_number_or_fact"))
+            if has_unsupported:
+                # Never loop-burn writer/reviewer calls on unsupported claims.
+                max_qa_repairs = 1
             qa_warnings = [str(x) for x in (qa.get("qa_warnings") or []) if str(x).strip()]
             passed = (
                 bool(qa.get("passed"))
@@ -520,12 +531,12 @@ class Producer:
                 "Prior JSON:\n" + json.dumps(package, ensure_ascii=False)
             )[:12000]
             log.warning(
-                "V2 QA blocked (%s/100, grounding %s/25, unsupported=%s) qa_repairs_used=%s/2 issues=%s grounding_note=%s",
-                score, grounding, has_unsupported, qa_repairs_used,
+                "V2 QA blocked (%s/100, grounding %s/25, unsupported=%s) qa_repairs_used=%s/%s issues=%s grounding_note=%s",
+                score, grounding, has_unsupported, qa_repairs_used, max_qa_repairs,
                 truncate("; ".join(str(x) for x in issues) or "(none)", 500),
                 truncate(str(qa.get('grounding_note') or '') or '(none)', 300),
             )
-            if qa_repairs_used < 2:
+            if qa_repairs_used < max_qa_repairs:
                 qa_repairs_used += 1
                 continue
 
@@ -561,9 +572,14 @@ class Producer:
         if len(scenes) != 6 or len(script.split()) < 72:
             return self._skip_v2(idea_id, "V2 writer returned an invalid 6-scene package")
 
+        cache_dir = workspace_cache(self.cfg, idea_id) if self.cfg.v2_stage_cache_enabled else None
         progress("voiceover", idea_id=idea_id)
         checkpoint("voiceover_start", idea_id=idea_id)
-        voice = synthesize_v2_voice(script, workdir / "voice.wav", self.cfg)
+        voice_stats: dict[str, Any] = {}
+        voice = synthesize_v2_voice(
+            script, workdir / "voice.wav", self.cfg,
+            cache_dir=cache_dir, stats=voice_stats,
+        )
         words, alignment_mode = align_words_v2_detailed(
             Path(voice["path"]),
             script,
@@ -603,9 +619,38 @@ class Producer:
             shot.setdefault("kind", story_kind)
             shot.setdefault("topic", package.get("title") or idea.get("title"))
             shots.append(shot)
+        try:
+            remaining_neurons = daily_remaining_neurons(self.cfg)
+            pending_shorts = max(
+                1,
+                int(self.db.daily_limit()) - int(self.db.count_drafts_today()),
+            )
+        except Exception:
+            remaining_neurons, pending_shorts = None, 1
+        profile_name = choose_visual_profile(remaining_neurons, pending_shorts, self.cfg)
+        visual_stats: dict[str, Any] = {}
         images, visuals_summary = generate_scene_images(
-            shots, workdir / "visuals", self.cfg
+            shots, workdir / "visuals", self.cfg,
+            cache_dir=cache_dir, profile=profile_name, stats=visual_stats,
         )
+        record_quota_ledger({
+            "stage": "v2_quota_ledger",
+            "idea_id": idea_id,
+            "visual_profile": visual_stats.get("profile") or profile_name,
+            "hero_size": visual_stats.get("hero_size"),
+            "insert_size": visual_stats.get("insert_size"),
+            "ref_max": visual_stats.get("ref_max"),
+            "estimated_neurons": visual_stats.get("estimated_neurons", 0.0),
+            "estimated_full_neurons": visual_stats.get("estimated_full_neurons", 0.0),
+            "plate_cache_hits": visual_stats.get("plate_cache_hits", 0),
+            "flux_requests": visual_stats.get("flux_requests", 0),
+            "tts_requests": voice_stats.get("tts_requests", 1),
+            "voice_cache_hit": voice_stats.get("cache_hit", False),
+            "narration_segments": 1,
+            "groq_headers": last_groq_headers(),
+            "remaining_neurons_before": remaining_neurons,
+            "pending_shorts": pending_shorts,
+        }, self.cfg)
         if len(images) != 6:
             return self._skip_v2(
                 idea_id, f"V2 visuals produced {len(images)}/6 required scene plates"
