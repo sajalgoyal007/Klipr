@@ -62,23 +62,21 @@ def _video_bytes(db: Database, draft: dict[str, Any]) -> bytes:
     return response.content
 
 
+from youtube_metadata import (
+    MAX_TITLE_CHARS,
+    build_youtube_metadata,
+    sanitize_backend_tags,
+)
+
 _INTERNAL_TAG_PREFIXES = ("v2:metadata=", "v2:")
 _INTERNAL_TAGS = {"review_required", "v2", "cinematic_story"}
 
 
-def public_youtube_tags(tags: list[Any] | None) -> list[str]:
-    out: list[str] = []
-    seen: set[str] = set()
-    for raw in tags or []:
-        tag = str(raw).strip().lstrip("#")
-        low = tag.lower()
-        if not tag or low in _INTERNAL_TAGS or any(low.startswith(p) for p in _INTERNAL_TAG_PREFIXES):
-            continue
-        if low in seen:
-            continue
-        seen.add(low)
-        out.append(tag)
-    return out[:12]
+def public_youtube_tags(tags: list[Any] | None, **context: Any) -> list[str]:
+    """Clean, focused hidden keyword tags (5-8, English + Romanized Hindi)."""
+    if not tags:
+        return []
+    return sanitize_backend_tags(tags, **context)
 
 
 def build_upload_metadata(
@@ -86,15 +84,15 @@ def build_upload_metadata(
 ) -> dict[str, Any]:
     """Build the YouTube ``videos.insert`` payload for one Short.
 
+    Titles, descriptions, hashtags and hidden tags are rebuilt through the
+    shared sanitizer so legacy drafts also get clean 2026 Shorts SEO.
     V2 realistic/cinematic AI Shorts declare ``containsSyntheticMedia: true``
     in ``status`` as required by YouTube's synthetic-media disclosure policy.
     """
     from api_server import _is_v2_draft
 
     v2 = bool(is_v2 if is_v2 is not None else (allow_v2 or _is_v2_draft(draft)))
-    description = str(draft.get("description") or "").strip()
-    if "#shorts" not in description.lower():
-        description = (description + "\n\n#Shorts").strip()
+    clean = build_youtube_metadata(draft)
     status: dict[str, Any] = {
         "privacyStatus": "public",
         "selfDeclaredMadeForKids": False,
@@ -103,9 +101,9 @@ def build_upload_metadata(
         status["containsSyntheticMedia"] = True
     return {
         "snippet": {
-            "title": str(draft.get("title") or "Klipr Short")[:100],
-            "description": description[:5000],
-            "tags": public_youtube_tags(draft.get("tags") or []),
+            "title": clean["title"][:MAX_TITLE_CHARS],
+            "description": clean["description"][:5000],
+            "tags": clean["tags"],
             "categoryId": "22",
         },
         "status": status,
@@ -167,6 +165,9 @@ def publish_draft(db: Database, draft: dict[str, Any], *, allow_v2: bool = False
         "status": "posted",
         "youtube_video_id": video_id,
         "published_at": datetime.now(timezone.utc).isoformat(),
+        "title": metadata["snippet"]["title"],
+        "description": metadata["snippet"]["description"],
+        "tags": metadata["snippet"]["tags"],
     }).eq("id", draft["id"]).eq("publication_claim", claim).execute()
     watch = f"https://www.youtube.com/watch?v={video_id}"
     log.info("Published draft %s -> %s", draft.get("id"), watch)

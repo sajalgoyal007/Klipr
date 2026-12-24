@@ -3570,7 +3570,7 @@ V2_WRITER_SYSTEM_PROMPT = """You are the V2 cinematic-story writer for Klipr.
 Write ONE self-contained cinematic micro-story in natural, spoken bolchal North Indian Hindi, written entirely in Devanagari script. It runs about 30–40 seconds when spoken: 6 shots × 11–15 words (total 68–88 spoken Devanagari words). Each shot is 1-2 short punchy lines (aim 6–12 words per line). Keep it crisp; never pad.
 
 NON-NEGOTIABLE STORY RULES:
-- The first 3 seconds must hit with an immediate VISUAL CONTRADICTION or curiosity-question hook: two things that cannot both be true, seen in one frame. Never open with "क्या आप जानते हैं" and never open with "दोस्तों". No warm-up, no lecture, no "इस वीडियो में".
+- OPENING HOOK (FIRST 2 SECONDS, NON-NEGOTIABLE): shot 1 must show a concrete WHO / WHERE / WHAT visual in the first 2 seconds - name the real person, place, object or event and the immediate action or contradiction on screen ("काठमांडू से दिल्ली आ रही फ्लाइट...", "गुजरात के लोथल में..."). Never open with a vague philosophical or rhetorical question (e.g. asking whether empty space has value), never with "क्या आप जानते हैं", "दोस्तों", "क्या खाली जगह की कोई कीमत होती है", or any warm-up/lecture/"इस वीडियो में". The first 5-8 spoken words must already be specific and visual.
 - Drop a fresh visual clue every 2–4 seconds. Move in a straight line: concrete problem → discovery → memorable payoff. The final 3 seconds must deliver a concrete surprise/payoff that answers the opening contradiction; never end on a flat textbook summary.
 - If the fact packet includes a surprising concrete cost/quantity (only from allowed_quantities), end on that punchline in the final shot. Never invent any number.
 - Write the way people actually talk in North India (bolchal). Simple, direct, speakable Devanagari Hindi only. No romanized Hindi, no English narration, no invented idioms or gibberish.
@@ -3586,9 +3586,9 @@ NON-NEGOTIABLE STORY RULES:
 
 Return STRICT JSON with exactly this shape:
 {
-  "title": "short punchy Devanagari Hindi title ending with #Shorts",
-  "description": "one Devanagari Hindi sentence plus three English hashtags",
-  "tags": ["8 to 12 lowercase English tags"],
+  "title": "crisp curiosity-driven Devanagari Hindi title under 70 chars (hard max 100) with the concrete subject/twist in the FIRST WORDS; ZERO hashtags, NO #Short/#viral/#trending/#fyp/#explore/#reels, NO ALL CAPS, NO spam emojis",
+  "description": "unique structured multi-line Hindi/bilingual description (NOT the title alone): (1) 1-2 punchy context sentences starting with the exact searchable topic keywords in Hindi plus the key English entity name naturally, (2) one short story-specific comment-hook CTA question, (3) a compact attribution line naming the verified source domain/reference in plain text with NO raw URLs plus a brief 'AI से पुनर्निर्मित' visual recreation note, (4) final line with exactly 3-5 relevant hashtags: #Shorts + 1-2 broad niche (#IndianHistory/#ISRO/#ScienceFacts) + 1-2 exact-topic (#Lothal/#Brahmagupta); NO #viral/#fyp/#trending/#explore/#reels and NO duplicates",
+  "tags": ["5 to 8 focused lowercase English and Romanized Hindi keyword phrases, each under 30 chars, no # symbols, no internal/v2 labels"],
   "script": "the full 68–88 word Devanagari Hindi narration, byte-for-byte the six scene texts joined with single spaces",
   "scenes": [
     {
@@ -3771,7 +3771,9 @@ def _v2_writer_prompt(
         f"WINNING HOOK PATTERNS (study cadence only; never copy props, vehicles, hardware, or facts from other stories):\n{hooks}\n\n"
         f"AVOID THESE ANGLES:\n{avoid}\n\n"
         "WORD BUDGET: 68–88 Devanagari words total (30–40s), 6 shots × 11–15 words, 6–12 words per punchy line. "
+        "Open shot 1 with a concrete visual WHO/WHERE/WHAT hook in the first 2 seconds (no vague philosophical questions or warm-ups). "
         "Use spoken bolchal Hindi, avoid banned newsreader phrases, and end with a concrete surprise/payoff using only an allowed quantity from the fact packet. "
+        "Write the clean hashtag-free Hindi title, structured 3-part description with 3-5 clean hashtags on the last line, and 5-8 keyword tags described in the system prompt. "
         "The script must equal the six scene texts joined with single spaces.\n"
         "Write the approved six-shot V2 package now. Return JSON only."
     )
@@ -3821,21 +3823,21 @@ def _v2_normalize(
             }
         )
     script = " ".join(str(scene.get("text") or "") for scene in scenes).strip()
+    from youtube_metadata import build_youtube_metadata
+
     tags_raw = data.get("tags") or []
     if isinstance(tags_raw, str):
         tags_raw = re.split(r"[,;]", tags_raw)
-    tags = [
-        re.sub(r"[^a-zA-Z0-9 ]", "", str(tag)).strip().lower()
-        for tag in tags_raw
-        if str(tag).strip()
-    ]
-    tags = [tag for tag in tags if tag][:12]
+    clean = build_youtube_metadata({
+        "title": data.get("title") or idea.get("title") or "V2 Cinematic Short",
+        "description": data.get("description") or "",
+        "tags": tags_raw,
+        "metadata": {"fact_packet": fact_packet},
+    }, idea=idea)
     return {
-        "title": " ".join(
-            str(data.get("title") or idea.get("title") or "V2 Cinematic Short").split()
-        ),
-        "description": " ".join(str(data.get("description") or "").split()),
-        "tags": tags,
+        "title": clean["title"],
+        "description": clean["description"],
+        "tags": clean["tags"],
         "script": script,
         "scenes": scenes,
         "video_mode": "cinematic_story",

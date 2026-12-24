@@ -302,6 +302,8 @@ def _v2_metadata(
     visuals_summary: str,
     render_stats: dict[str, Any],
     alignment_mode: str = "",
+    *,
+    auto_publish_v2: bool = False,
 ) -> dict[str, Any]:
     """Build the provenance block persisted on drafts and controller logs."""
     facts: list[dict[str, Any]] = []
@@ -328,6 +330,8 @@ def _v2_metadata(
         "qa_breakdown": breakdown,
         "qa_reason": str(qa.get("reason") or ""),
         "qa_warnings": [str(x) for x in (qa.get("qa_warnings") or []) if str(x).strip()],
+        "qa_hard_failures": [str(x) for x in (qa.get("hard_failures") or []) if str(x).strip()],
+        "has_unsupported_number_or_fact": qa.get("has_unsupported_number_or_fact") is True,
         "fact_packet": {
             "topic": fact_packet.get("topic") or idea.get("title"),
             "kind": fact_packet.get("kind") or idea.get("kind") or "documented",
@@ -345,12 +349,13 @@ def _v2_metadata(
         "video_duration": render_stats.get("video_duration"),
         "vo_duration": render_stats.get("vo_duration"),
         "file_size_bytes": int(render_stats.get("size") or 0),
-        "review_required": True,
-        "auto_publish": False,
+        "review_required": not auto_publish_v2,
+        "auto_publish": auto_publish_v2,
     }
 
 
 V2_HARD_QA_MIN_SCORE = 80
+V2_GROUNDED_QA_MIN_SCORE = 75
 V2_MIN_DURATION_SECONDS = 12
 V2_MAX_DURATION_SECONDS = 58
 _V2_CONTROLLER_CHECKS = (
@@ -359,14 +364,36 @@ _V2_CONTROLLER_CHECKS = (
 
 
 def v2_hard_qa_verified(metadata: dict[str, Any]) -> bool:
-    """Confirm the recorded strict V2 QA + controller verdict on a stored draft."""
+    """Confirm strict V2 QA + core media controller verdict on a stored draft.
+
+    Non-blocking ``qa_warnings`` (e.g. "weak incident", "75/100 grounded
+    allowance") and optional/non-critical controller check keys never gate
+    auto-publish. Hard failures, unsupported facts/numbers and failed core
+    media checks always do.
+    """
     metadata = metadata if isinstance(metadata, dict) else {}
     checks = metadata.get("controller_checks")
     checks = checks if isinstance(checks, dict) else {}
+    breakdown = metadata.get("qa_breakdown")
+    breakdown = breakdown if isinstance(breakdown, dict) else {}
+    score = int(metadata.get("qa_score") or 0)
+    grounding = int(breakdown.get("factual_grounding") or 0)
+    min_score = (
+        V2_GROUNDED_QA_MIN_SCORE
+        if grounding == 25 and score >= V2_GROUNDED_QA_MIN_SCORE
+        else V2_HARD_QA_MIN_SCORE
+    )
+    hard_failures = (
+        metadata.get("qa_hard_failures")
+        or metadata.get("hard_failures")
+        or metadata.get("qa_reason_hard_failures")
+        or []
+    )
     return (
-        int(metadata.get("qa_score") or 0) >= V2_HARD_QA_MIN_SCORE
-        and str(metadata.get("qa_status") or "").lower() == "passed"
+        str(metadata.get("qa_status") or "").lower() == "passed"
+        and score >= min_score
         and metadata.get("has_unsupported_number_or_fact") is not True
+        and not hard_failures
         and all(checks.get(key) is True for key in _V2_CONTROLLER_CHECKS)
     )
 
@@ -378,15 +405,51 @@ def v2_duration_verified(metadata: dict[str, Any]) -> bool:
         duration = float(metadata.get("duration_seconds") or 0)
         vo_duration = metadata.get("vo_duration")
         video_duration = metadata.get("video_duration")
+        file_size = metadata.get("file_size_bytes")
         if not V2_MIN_DURATION_SECONDS <= duration <= V2_MAX_DURATION_SECONDS:
+            return False
+        if file_size is not None and int(file_size) <= 0:
             return False
         if vo_duration is not None and duration + 0.05 < float(vo_duration):
             return False
-        if video_duration is not None and abs(float(video_duration) - duration) > 1.0:
-            return False
+        if video_duration is not None:
+            rendered = float(video_duration)
+            if abs(rendered - duration) > 1.0:
+                return False
+            if vo_duration is not None and rendered + 0.05 < float(vo_duration):
+                return False
     except (TypeError, ValueError):
         return False
     return True
+
+
+def v2_auto_publish_ready(
+    metadata: dict[str, Any],
+    idea: dict[str, Any],
+    db: Any,
+    settings: dict[str, Any],
+) -> tuple[bool, str]:
+    """All hard safety + dedup + quota gates for zero-review V2 auto-publish."""
+    if settings.get("v2_auto_publish") is not True:
+        return False, "v2_auto_publish=false (review mode)"
+    if not v2_hard_qa_verified(metadata):
+        return False, "v2_hard_qa_not_verified"
+    if not v2_duration_verified(metadata):
+        return False, "v2_duration_unverified"
+    try:
+        idea_id = int(idea.get("id") or 0) or None
+        if db.is_posted_topic(idea, exclude_idea_id=idea_id):
+            return False, "duplicate_topic_already_posted"
+    except Exception as exc:
+        log.warning("V2 auto-publish dedup unavailable, holding review: %s", exc)
+        return False, "dedup_unavailable"
+    try:
+        if int(db.count_drafts_today()) > int(db.daily_limit()):
+            return False, "daily_quota_reached"
+    except Exception as exc:
+        log.warning("V2 auto-publish quota unavailable, holding review: %s", exc)
+        return False, "quota_unavailable"
+    return True, ""
 
 
 def _v2_controller_quality(qa: dict[str, Any]) -> dict[str, Any]:
@@ -414,10 +477,17 @@ class Producer:
         rows = self.db.client.table("drafts").select("*").eq("id", draft_id).limit(1).execute().data
         if not rows:
             raise LookupError("Draft not found")
-        from api_server import _is_v2_draft, _is_review_only
-        if _is_v2_draft(rows[0]) or _is_review_only(rows[0]):
-            return {"published": False, "reason": "V2 visual review required"}
-        return publish_draft(self.db, rows[0])
+        from api_server import _is_v2_draft, _is_review_only, _v2_publish_eligibility
+        draft = rows[0]
+        if _is_v2_draft(draft) or _is_review_only(draft):
+            idea = self.db.get_idea(draft.get("idea_id")) or {}
+            eligible, reason = _v2_publish_eligibility(
+                draft, idea, self.db.get_settings(), self.db
+            )
+            if not eligible:
+                return {"published": False, "reason": reason}
+            return publish_draft(self.db, draft, allow_v2=True)
+        return publish_draft(self.db, draft)
 
     def _skip_v2(self, idea_id: int, reason: str) -> None:
         """Stop an unsafe V2 idea before any media work starts."""
@@ -703,11 +773,18 @@ class Producer:
             video_mode="cinematic_story",
             quality=quality,
         )
+        settings = self.db.get_settings()
         metadata = _v2_metadata(
-            idea, package, fact_packet, qa, voice, visuals_summary, reel, alignment_mode=alignment_mode
+            idea, package, fact_packet, qa, voice, visuals_summary, reel,
+            alignment_mode=alignment_mode,
+            auto_publish_v2=settings.get("v2_auto_publish") is True,
         )
         metadata["controller_checks"] = verdict.get("checks") or {}
         metadata["spoken_script"] = script
+        ready, ready_reason = v2_auto_publish_ready(metadata, idea, self.db, settings)
+        metadata["review_required"] = not ready
+        metadata["auto_publish"] = ready
+        metadata["duration_verified"] = v2_duration_verified(metadata)
 
         progress("storing", idea_id=idea_id)
         checkpoint("upload_start", idea_id=idea_id, size_bytes=reel.get("size"))
@@ -725,22 +802,18 @@ class Producer:
         shutil.copy2(reel["path"], archive)
 
         draft_status = "review" if verdict["passed"] else "rejected"
-        clean_tags = []
-        seen_tags = set()
-        for raw in list(package.get("tags") or []):
-            tag = str(raw).strip().lstrip("#")
-            low = tag.lower()
-            if not tag or low in {"v2", "cinematic_story", "review_required"} or low.startswith("v2:"):
-                continue
-            if low in seen_tags:
-                continue
-            seen_tags.add(low)
-            clean_tags.append(tag)
-        draft = self.db.create_draft({
-            "idea_id": idea_id,
+        from youtube_metadata import build_youtube_metadata
+        clean = build_youtube_metadata({
             "title": package.get("title") or idea.get("title"),
             "description": package.get("description") or "",
-            "tags": clean_tags[:12],
+            "tags": package.get("tags") or [],
+            "metadata": {"fact_packet": fact_packet},
+        }, idea=idea)
+        draft = self.db.create_draft({
+            "idea_id": idea_id,
+            "title": clean["title"],
+            "description": clean["description"],
+            "tags": clean["tags"],
             "script": script,
             "video_url": video_url,
             "status": draft_status,
@@ -755,6 +828,7 @@ class Producer:
 
         result = {
             **draft,
+            "publish": {"published": False, "reason": ready_reason},
             "mp4_path": str(archive.resolve()),
             "qa_score": metadata["qa_score"],
             "qa_mode": metadata["qa_mode"],
@@ -780,11 +854,33 @@ class Producer:
                 topic_hash_value=concept_hash,
             )
             self.brain.update_performance(concept_hash, metadata["qa_score"])
-            log.info(
-                "V2 draft %s saved for visual review · QA %s/100 · %s clips · %.1fs",
-                draft["id"], metadata["qa_score"], metadata["clip_count"],
-                metadata["duration_seconds"],
-            )
+            if ready and draft_status == "review":
+                try:
+                    from uploader import publish_draft
+                    publish_result = publish_draft(self.db, draft, allow_v2=True)
+                    result["publish"] = publish_result
+                    if publish_result.get("published"):
+                        result["status"] = "posted"
+                        result["youtube_video_id"] = publish_result["video_id"]
+                        log.info(
+                            "V2 draft %s auto-published · QA %s/100 · %s clips · %.1fs",
+                            draft["id"], metadata["qa_score"], metadata["clip_count"],
+                            metadata["duration_seconds"],
+                        )
+                    else:
+                        log.warning(
+                            "V2 draft %s held in review: %s",
+                            draft["id"], publish_result.get("reason"),
+                        )
+                except Exception as exc:
+                    result["publish"] = {"published": False, "reason": str(exc)}
+                    log.warning("V2 draft %s auto-publish failed: %s", draft["id"], exc)
+            else:
+                log.info(
+                    "V2 draft %s saved for visual review (%s) · QA %s/100 · %s clips · %.1fs",
+                    draft["id"], ready_reason, metadata["qa_score"], metadata["clip_count"],
+                    metadata["duration_seconds"],
+                )
         else:
             log.warning(
                 "V2 draft %s blocked by media QA · %s · %s",

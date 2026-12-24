@@ -361,7 +361,7 @@ class Database:
             found.update(row["source_video_id"] for row in rows)
         return found
 
-    def posted_topic_fingerprints(self) -> list[dict[str, Any]]:
+    def posted_topic_fingerprints(self, *, exclude_idea_id: int | None = None) -> list[dict[str, Any]]:
         """Fingerprints of ALL posted drafts and completed ideas.
 
         Posted draft rows are included directly (their Hindi titles are often
@@ -386,6 +386,9 @@ class Database:
             .data
             or []
         )
+        if exclude_idea_id is not None:
+            posted = [row for row in posted if int(row.get("idea_id") or 0) != int(exclude_idea_id)]
+            completed = [row for row in completed if int(row.get("id") or 0) != int(exclude_idea_id)]
         seen_ids = {row.get("id") for row in completed}
         linked_ids = [
             int(row["idea_id"])
@@ -402,6 +405,8 @@ class Database:
                 .data
                 or []
             )
+            if exclude_idea_id is not None:
+                linked = [row for row in linked if int(row.get("id") or 0) != int(exclude_idea_id)]
             completed.extend(linked)
 
         fingerprints: list[dict[str, Any]] = []
@@ -427,12 +432,15 @@ class Database:
         self,
         candidate: dict[str, Any] | str,
         fingerprints: list[dict[str, Any]] | None = None,
+        *,
+        exclude_idea_id: int | None = None,
     ) -> dict[str, Any] | None:
         """Return the colliding posted/completed topic, or None when fresh."""
         target = _fingerprint(candidate if isinstance(candidate, dict) else {"title": candidate})
         if not target["id"] and not target["title"] and not target["concepts"]:
             return None
-        for existing in (fingerprints if fingerprints is not None else self.posted_topic_fingerprints()):
+        source = fingerprints if fingerprints is not None else self.posted_topic_fingerprints(exclude_idea_id=exclude_idea_id)
+        for existing in source:
             if _topics_collide(target, existing):
                 return existing
         return None

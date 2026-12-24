@@ -85,9 +85,18 @@ def produce_up_to_limit(db: Database, config: Config) -> int:
             draft = producer.run(idea["id"])
             if draft:
                 produced += 1
+                if draft.get("status") == "posted":
+                    continue
                 if draft.get("status") in {"scheduled", "approved", "waiting_ok"}:
                     from uploader import publish_draft
                     publish_draft(db, draft)
+                else:
+                    from api_server import _is_v2_draft, _is_review_only, _v2_publish_eligibility
+                    from uploader import publish_draft
+                    if _is_v2_draft(draft) or _is_review_only(draft):
+                        eligible, _reason = _v2_publish_eligibility(draft, idea, settings, db)
+                        if eligible:
+                            publish_draft(db, draft, allow_v2=True)
         except Exception:
             # Producer already marked the idea as skipped; move to the next one.
             log.exception("Producer failed for idea %s — continuing", idea["id"])

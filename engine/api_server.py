@@ -104,11 +104,18 @@ def _v2_publish_eligibility(
     if not v2_duration_verified(metadata):
         return False, "v2_duration_unverified"
     try:
-        if db.is_posted_topic(idea):
+        idea_id = int(idea.get("id") or draft.get("idea_id") or 0) or None
+        if db.is_posted_topic(idea, exclude_idea_id=idea_id):
             return False, "duplicate_topic_already_posted"
     except Exception as exc:
         log.warning("V2 post-publish dedup unavailable, holding review: %s", exc)
         return False, "dedup_unavailable"
+    try:
+        if int(db.count_drafts_today()) > int(db.daily_limit()):
+            return False, "daily_quota_reached"
+    except Exception as exc:
+        log.warning("V2 post-publish quota unavailable, holding review: %s", exc)
+        return False, "quota_unavailable"
     return True, ""
 
 
@@ -224,6 +231,9 @@ class StudioService:
             "draft_status": draft.get("status"), "mp4_path": draft.get("mp4_path"),
             "video_url": draft.get("video_url"), "title": draft.get("title"),
         }
+        if draft.get("status") == "posted" and (draft.get("publish") or {}).get("published"):
+            result["publish"] = draft["publish"]
+            return result
         publish_eligible = False
         if _is_v2_draft(draft) or _is_review_only(draft):
             result["metadata"] = draft.get("metadata") or {}
