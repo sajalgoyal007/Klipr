@@ -112,14 +112,14 @@ class V2Tests(unittest.TestCase):
             self.assertIn("ALLOWED QUANTITIES", seen["prompt"])
             self.assertIn("19", seen["prompt"])
             self.assertIn("1981", seen["prompt"])
-            self.assertIn("68-84", seen["prompt"])
+            self.assertIn("48-62", seen["prompt"])
             self.assertIn("Do NOT introduce any new number", seen["prompt"])
             self.assertEqual(len(fixed["scenes"]), 6)
             seen.clear()
             fixed2 = llm._v2_repair_word_count(pkg, cfg, "too long", packet)
             self.assertIn("ALLOWED QUANTITIES", seen["prompt"])
             self.assertIn("19", seen["prompt"])
-            self.assertIn("68 and 84", seen["prompt"])
+            self.assertIn("48 and 62", seen["prompt"])
             self.assertIn("Do NOT introduce any new number", seen["prompt"])
             self.assertEqual(len(fixed2["scenes"]), 6)
 
@@ -132,15 +132,16 @@ class V2Tests(unittest.TestCase):
 
     def test_subjective_ending_note_does_not_block_hard_gate_pass(self):
         scene_texts = [
-            "सैटेलाइट का टेस्ट हुआ सिग्नल में दिक्कत पता चला सच खुला राज आज",
-            "मैदान में टीम पहुंची और रुकावट का हल खोजा गया",
-            "लकड़ी की गाड़ी लाए जहां चुंबकीय असर न हो टेस्ट साफ चला",
-            "सैटेलाइट का सिग्नल मिला टीम को राहत मिली काम आगे बढ़ा",
-            "असल वजह समझ आई और गलत जगह की गलती पकड़ में आ गई",
-            "जुगाड़ से काम हुआ और सैटेलाइट का रास्ता साफ हो गया",
+            "सैटेलाइट का टेस्ट हुआ सिग्नल में बड़ी दिक्कत आई",
+            "मैदान में टीम पहुंची रुकावट का हल खोजा",
+            "लकड़ी की गाड़ी लाए चुंबकीय असर न हो",
+            "टेस्ट साफ चला सिग्नल मिला टीम को राहत",
+            "असल वजह समझ आई गलत जगह थी पकड़",
+            "जुगाड़ से रास्ता साफ हुआ सच ये है हाँ या ना?",
         ]
         package = {
             "title": "टेस्ट #Shorts",
+            "hook_headline": "सिग्नल में दिक्कत!",
             "script": " ".join(scene_texts),
             "scenes": [
                 {"text": scene_texts[i],
@@ -149,7 +150,7 @@ class V2Tests(unittest.TestCase):
                 for i in range(6)
             ],
         }
-        fact_packet = {"facts": [{"fact_id": "c1", "statement": "approved fact", "allowed_quantities": [], "source_url": "https://example.com"}]}
+        fact_packet = {"facts": [{"fact_id": "c1", "statement": "सैटेलाइट का टेस्ट हुआ सिग्नल में दिक्कत पता चला", "allowed_quantities": [], "source_url": "https://example.com"}]}
         review = {
             "hook": 13, "incident": 13, "factual_grounding": 25,
             "spoken_hindi_grammar": 18, "visual_potential": 8, "payoff": 10,
@@ -556,20 +557,25 @@ class V2Tests(unittest.TestCase):
             padded = td / "mix" / "vo.wav"
             dur = probe_duration(padded, CFG)
             self.assertGreaterEqual(dur, 3.0 + .45)  # speech span includes internal pause
-            self.assertAlmostEqual(dur, 3.75, delta=.03)
-            self.assertAlmostEqual(words[0]["start"], .15, delta=.01)
+            self.assertAlmostEqual(dur, 3.50, delta=.03)
+            self.assertAlmostEqual(words[0]["start"], .05, delta=.01)
             self.assertAlmostEqual(probe_duration(out, CFG), dur, delta=.002)
             with wave.open(str(padded), "rb") as wf:
                 data = array("h", wf.readframes(wf.getnframes()))
             self.assertEqual(max(abs(x) for x in data[-round(.45 * rate):]), 0)
-            self.assertGreater(max(abs(x) for x in data[round(3.0 * rate):round(3.1 * rate)]), 50)
+            self.assertGreater(max(abs(x) for x in data[round(2.95 * rate):round(3.05 * rate)]), 50)
+            self.assertGreater(max(abs(x) for x in data[round(.05 * rate):round(.15 * rate)]), 5000)
+            self.assertEqual(max(abs(x) for x in data[:round(.04 * rate)]), 0)
 
     def test_v2_padded_voice_trims_only_ends(self):
         import inspect, v2_audio
         src = inspect.getsource(v2_audio._prepare_padded_voice)
         self.assertNotIn('stop_periods', src)
         self.assertIn('areverse', src)
-        self.assertIn('start_silence=0.15', src)
+        self.assertIn('start_duration=0', src)
+        self.assertIn('start_threshold=-60dB', src)
+        self.assertIn('start_silence=0', src)
+        self.assertIn('adelay=50:all=1', src)
         self.assertIn('apad=pad_dur=0.45', src)
 
     def test_v2_renderer_finalize_no_shortest_and_extends_video(self):

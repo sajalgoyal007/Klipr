@@ -811,9 +811,11 @@ def _event_samples(kind: str, seconds: float) -> list[float]:
     out: list[float] = []
     for index in range(count):
         t = index / float(SAMPLE_RATE)
-        if kind == "hook":  # low boom on the opening hook
-            value = math.sin(2 * math.pi * 54 * t) * math.exp(-7.0 * t)
-            value += 0.35 * math.sin(2 * math.pi * 82 * t) * math.exp(-10.0 * t)
+        if kind == "hook":  # subtle low boom + airy whoosh at t=0.0s (never masks speech)
+            whoosh = _event_amplitude("hook", index, seconds) * min(1.0, t / 0.03)
+            value = 0.48 * math.sin(2 * math.pi * 54 * t) * math.exp(-8.0 * t)
+            value += 0.16 * math.sin(2 * math.pi * 82 * t) * math.exp(-11.0 * t)
+            value += 0.10 * whoosh * math.exp(-9.0 * t)
         elif kind == "clue":  # one soft reverse whoosh when a clue surfaces
             envelope = min(1.0, t / max(0.01, seconds)) ** 2
             noise = _event_amplitude("clue", index, seconds)
@@ -844,7 +846,7 @@ _CUE_ALIASES = {
     "payoff": "payoff", "end": "payoff", "resolution": "payoff",
 }
 _CUE_LENGTHS = {
-    "hook": 0.60, "clue": 0.28, "problem": 0.70,
+    "hook": 0.45, "clue": 0.28, "problem": 0.70,
     "reveal": 0.60, "payoff": 0.85,
 }
 
@@ -854,7 +856,7 @@ def _cue_events(cues: list[dict], words: list[dict], total: float) -> list[tuple
     if not words:
         return []
     anchors = {
-        "hook": float(words[0].get("start") or 0.0),
+        "hook": 0.0,  # cold-open impact lands exactly at t=0.0s
         "clue": float(words[max(0, len(words) // 4)].get("start") or 0.0),
         "problem": float(words[max(0, len(words) // 2)].get("start") or 0.0),
         "reveal": float(words[max(0, (3 * len(words)) // 4)].get("start") or 0.0),
@@ -874,6 +876,8 @@ def _cue_events(cues: list[dict], words: list[dict], total: float) -> list[tuple
                 at = float(time_value) if time_value is not None else anchors[kind]
             except (TypeError, ValueError):
                 at = anchors[kind]
+            if kind == "hook" and time_value is None:
+                at = 0.0
             events.append((kind, max(0.0, min(total - 0.2, at))))
         # No repeated whoosh on every cut: keep one event per cue kind.
         seen: set[str] = set()
@@ -931,19 +935,22 @@ def _write_stems(
 def _prepare_padded_voice(
     vo_path: Path, workdir: Path, config: Config, words: list[dict] | None = None,
 ) -> tuple[Path, float]:
-    """Trim only excess silence (>150ms) and append 0.45s clean trailing silence.
+    """Trim leading silence (>60ms), hit voice at 0.05s, retain 0.45s trailing pad.
 
-    Never clips the real TTS tail: we only remove long leading/trailing silence and
-    then pad with clean room so the final syllable can breathe.
+    Zero-silence cold open: long leading TTS dead air is removed so speech lands
+    50ms after t=0.0s. Only the two ends are trimmed (never internal pauses),
+    and 0.45s clean trailing silence protects the final syllable from clipping.
     """
     workdir.mkdir(parents=True, exist_ok=True)
     padded = workdir / "vo.wav"
     leading = workdir / "vo_leading.wav"
     raw_duration = probe_duration(vo_path, config)
-    trim_start = "silenceremove=start_periods=1:start_duration=0:start_threshold=-60dB:start_silence=0.15"
+    # Drop leading dead air (any silence >60ms at -60dB) and reinsert a clean
+    # 50ms pre-roll so the first syllable always hits at exactly 0.05s.
+    trim_start = "silenceremove=start_periods=1:start_duration=0:start_threshold=-60dB:start_silence=0"
     run_command([
         config.ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
-        "-i", str(vo_path), "-af", trim_start,
+        "-i", str(vo_path), "-af", f"{trim_start},adelay=50:all=1",
         "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(leading),
     ], cwd=workdir, timeout=120)
     leading_duration = probe_duration(leading, config)
@@ -973,8 +980,11 @@ def _prepare_padded_voice(
         for key in ("start", "end"):
             word[key] = max(0.0, float(word[key]) - leading_removed)
     leading.unlink(missing_ok=True)
-    log.info("V2 VO ffprobe: raw_duration=%.6f vo_duration=%.6f leading_removed=%.6f trailing_pad=0.45",
-             raw_duration, dur, leading_removed)
+    log.info(
+        "V2 VO ffprobe: raw_duration=%.6f vo_duration=%.6f leading_removed=%.6f "
+        "voice_offset=0.05 trailing_pad=0.45",
+        raw_duration, dur, leading_removed,
+    )
     return padded, dur
 
 

@@ -3567,10 +3567,12 @@ def _cloudflare_v2_chat(
 
 V2_WRITER_SYSTEM_PROMPT = """You are the V2 cinematic-story writer for Klipr.
 
-Write ONE self-contained cinematic micro-story in natural, spoken bolchal North Indian Hindi, written entirely in Devanagari script. It runs about 30–40 seconds when spoken: 6 shots × 11–15 words (total 68–88 spoken Devanagari words). Each shot is 1-2 short punchy lines (aim 6–12 words per line). Keep it crisp; never pad.
+Write ONE self-contained cinematic micro-story in natural, spoken bolchal North Indian Hindi, written entirely in Devanagari script. It runs 19–24 seconds when spoken: 6 shots × 8–11 words (total 48–62 spoken Devanagari words). Each shot is 1-2 short punchy lines (aim 5–9 words per line). Cut every preamble; never pad.
 
 NON-NEGOTIABLE STORY RULES:
-- OPENING HOOK (FIRST 2 SECONDS, NON-NEGOTIABLE): shot 1 must show a concrete WHO / WHERE / WHAT visual in the first 2 seconds - name the real person, place, object or event and the immediate action or contradiction on screen ("काठमांडू से दिल्ली आ रही फ्लाइट...", "गुजरात के लोथल में..."). Never open with a vague philosophical or rhetorical question (e.g. asking whether empty space has value), never with "क्या आप जानते हैं", "दोस्तों", "क्या खाली जगह की कोई कीमत होती है", or any warm-up/lecture/"इस वीडियो में". The first 5-8 spoken words must already be specific and visual.
+- AGGRESSIVE 2-SECOND HOOK (NON-NEGOTIABLE): Line 1 of shot 1 is ALWAYS 7–11 punchy spoken Hindi words stating the shocking anomaly or conflict DIRECTLY — the twist first, zero location preamble, zero "ek aisa anokha ilaka hai", zero warm-up, zero vague philosophical or rhetorical questions, no "क्या आप जानते हैं", "दोस्तों", "क्या खाली जगह की कोई कीमत होती है" or "इस वीडियो में". Generic cadence only (NOT story-specific): "Is gaanv ke kisi bhi ghar mein darwaza nahi hai!" or "4,000 saal purane is shahar mein jahaz aate the!" — jump straight to the impossible detail in Devanagari Hindi grounded in THIS story's fact packet.
+- ENDING / COMMENT BAIT: after the concrete payoff, close the final shot on a crisp 2-3 word binary question ("हाँ या ना?", "सच या झूठ?", "सही या गलत?") to spark comments. Never end on a flat textbook summary or an open-ended unanswered story question.
+- HOOK HEADLINE BADGE: provide "hook_headline" with 3–5 bold Devanagari words for Frame 0 (e.g. "बिन दरवाज़े का गाँव!") separate from captions, grounded STRICTLY in the approved fact packet (no invented claims or unsupported numbers).
 - Drop a fresh visual clue every 2–4 seconds. Move in a straight line: concrete problem → discovery → memorable payoff. The final 3 seconds must deliver a concrete surprise/payoff that answers the opening contradiction; never end on a flat textbook summary.
 - If the fact packet includes a surprising concrete cost/quantity (only from allowed_quantities), end on that punchline in the final shot. Never invent any number.
 - Write the way people actually talk in North India (bolchal). Simple, direct, speakable Devanagari Hindi only. No romanized Hindi, no English narration, no invented idioms or gibberish.
@@ -3586,10 +3588,11 @@ NON-NEGOTIABLE STORY RULES:
 
 Return STRICT JSON with exactly this shape:
 {
+  "hook_headline": "3–5 bold Devanagari words (<=40 chars) for the Frame 0 badge, stating the core anomaly; grounded strictly in the approved fact packet, separate from captions",
   "title": "crisp curiosity-driven Devanagari Hindi title under 70 chars (hard max 100) with the concrete subject/twist in the FIRST WORDS; ZERO hashtags, NO #Short/#viral/#trending/#fyp/#explore/#reels, NO ALL CAPS, NO spam emojis",
   "description": "unique structured multi-line Hindi/bilingual description (NOT the title alone): (1) 1-2 punchy context sentences starting with the exact searchable topic keywords in Hindi plus the key English entity name naturally, (2) one short story-specific comment-hook CTA question, (3) a compact attribution line naming the verified source domain/reference in plain text with NO raw URLs plus a brief 'AI से पुनर्निर्मित' visual recreation note, (4) final line with exactly 3-5 relevant hashtags: #Shorts + 1-2 broad niche (#IndianHistory/#ISRO/#ScienceFacts) + 1-2 exact-topic (#Lothal/#Brahmagupta); NO #viral/#fyp/#trending/#explore/#reels and NO duplicates",
   "tags": ["5 to 8 focused lowercase English and Romanized Hindi keyword phrases, each under 30 chars, no # symbols, no internal/v2 labels"],
-  "script": "the full 68–88 word Devanagari Hindi narration, byte-for-byte the six scene texts joined with single spaces",
+  "script": "the full 48–62 word Devanagari Hindi narration (19–24s), byte-for-byte the six scene texts joined with single spaces",
   "scenes": [
     {
       "text": "Devanagari Hindi spoken lines for this shot",
@@ -3603,17 +3606,17 @@ Return STRICT JSON with exactly this shape:
 
 "motion" must be exactly one of: punch_in | detail_crop | pull_out | reveal.
 "sfx_cue" must be exactly one of: boom | whoosh | pulse | riser | chime.
-Exactly six scenes. Total must be 68–88 words (6 shots × 11–15 words). The six scene texts joined with single spaces must equal the script exactly."""
+Exactly six scenes. Total must be 48–62 words (6 shots × 8–11 words, 19–24s). Line 1 of shot 1 must be 7–11 punchy words stating the anomaly directly. End on a crisp binary question ("हाँ या ना?" / "सच या झूठ?"). Include "hook_headline" (3–5 bold Devanagari words grounded strictly in the fact packet). The six scene texts joined with single spaces must equal the script exactly."""
 
 V2_QA_SYSTEM_PROMPT = """You are Klipr's strict independent V2 QA reviewer. You did not write this script. Judge it coldly against the supplied fact packet and return STRICT JSON only.
 
 Score each dimension within its cap:
-- hook: 0–15. A visual contradiction/curiosity hook in the first 3 seconds, not a generic opener.
+- hook: 0–15. Line 1 (7–11 punchy words) states the shocking anomaly/conflict directly within the first 2 seconds — no location preamble, no vague question, no generic opener.
 - incident: 0–15. A concrete problem with real stakes, not vague motivation.
 - factual_grounding: 0–25. Every factual beat cites an approved claim id; faithful Hindi paraphrases of an approved claim are grounded; no invented numbers, percentages, multipliers, dates or quotes. Give 25 only when grounding is flawless.
 - spoken_hindi_grammar: 0–20. Natural spoken bolchal North Indian Hindi in Devanagari, correct gender/plural agreement, no romanization or gibberish. Penalize newsreader/textbook/formal Hindi and stiff phrases.
 - visual_potential: 0–10. Six filmable shots; no charts, cards, text, UI, graphs, dashboards, logos or watermarks.
-- payoff: 0–15. The final 3 seconds answer the opening hook with a concrete surprise/payoff (a punchy fact/result), not a flat chronological textbook ending.
+- payoff: 0–15. The final seconds answer the opening hook with a concrete surprise/payoff (a punchy fact/result), then close on a crisp binary comment question ("हाँ या ना?" / "सच या झूठ?"), not a flat chronological textbook ending. Do NOT penalize a binary comment CTA question.
 
 Return STRICT JSON:
 {
@@ -3770,9 +3773,10 @@ def _v2_writer_prompt(
         f"{_v2_fact_text(fact_packet)}\n\n"
         f"WINNING HOOK PATTERNS (study cadence only; never copy props, vehicles, hardware, or facts from other stories):\n{hooks}\n\n"
         f"AVOID THESE ANGLES:\n{avoid}\n\n"
-        "WORD BUDGET: 68–88 Devanagari words total (30–40s), 6 shots × 11–15 words, 6–12 words per punchy line. "
-        "Open shot 1 with a concrete visual WHO/WHERE/WHAT hook in the first 2 seconds (no vague philosophical questions or warm-ups). "
-        "Use spoken bolchal Hindi, avoid banned newsreader phrases, and end with a concrete surprise/payoff using only an allowed quantity from the fact packet. "
+        "WORD BUDGET: 48–62 Devanagari words total (19–24s for higher retention and replay), 6 shots × 8–11 words, 5–9 words per punchy line. "
+        "Line 1 of shot 1 MUST be 7–11 punchy spoken Hindi words stating the shocking anomaly/conflict directly (no location preamble, no 'ek aisa anokha ilaka hai', no vague philosophical questions or warm-ups). "
+        "Use spoken bolchal Hindi, avoid banned newsreader phrases, deliver the concrete payoff using only an allowed quantity from the fact packet, and close with a crisp binary question ('हाँ या ना?' / 'सच या झूठ?') to spark comments. "
+        "Provide 'hook_headline': 3–5 bold Devanagari words for the Frame 0 badge, grounded strictly in the approved fact packet. "
         "Write the clean hashtag-free Hindi title, structured 3-part description with 3-5 clean hashtags on the last line, and 5-8 keyword tags described in the system prompt. "
         "The script must equal the six scene texts joined with single spaces.\n"
         "Write the approved six-shot V2 package now. Return JSON only."
@@ -3790,6 +3794,96 @@ def _v2_writer_prompt(
     return prompt
 
 
+V2_TARGET_DURATION_MIN = 19
+V2_TARGET_DURATION_MAX = 24
+V2_TARGET_WORD_MIN = 48
+V2_TARGET_WORD_MAX = 62
+V2_HARD_WORD_MIN = 46
+V2_HARD_WORD_MAX = 66
+V2_HOOK_LINE_MIN_WORDS = 7
+V2_HOOK_LINE_MAX_WORDS = 11
+V2_HEADLINE_MIN_WORDS = 3
+V2_HEADLINE_MAX_WORDS = 5
+V2_HEADLINE_MAX_CHARS = 40
+
+# A crisp 2-choice closing prompt is comment bait, not an unanswered story hook.
+_V2_BINARY_CTA_RE = re.compile(
+    r"(हाँ\s+या\s+ना(?:हीं)?|हाँ\s+या\s+नहीं|सच\s+या\s+झूठ|सही\s+या\s+गलत|"
+    r"सच\s+या\s+फर्जी|हाँ\s+या\s+नहीं\s+सोचो|याँ\s+या\s+ना)\s*[?？!।]?\s*$",
+    re.I,
+)
+_V2_HEADLINE_FILLER = frozenset({
+    "का", "की", "के", "को", "में", "से", "पर", "और", "एक", "इस", "उस", "ये", "यह",
+    "वो", "वह", "बिन", "बिना", "है", "हैं", "था", "थी", "थे", "न", "नहीं", "गया",
+    "गई", "गए", "रहा", "रही", "तो", "भी", "ही", "सा", "सी", "तक", "सब", "सारे",
+    "सारी", "अपने", "अपनी", "उन", "आज",
+})
+_V2_HEADLINE_TOKEN_RE = re.compile(r"[\u0900-\u097F]+|\d+")
+
+
+def _v2_fact_corpus(fact_packet: dict[str, Any] | None) -> tuple[str, set[str]]:
+    """Return flattened approved fact text and stemmed Devanagari tokens."""
+    packet = fact_packet if isinstance(fact_packet, dict) else {}
+    parts: list[str] = [str(packet.get("topic") or ""), str(packet.get("source_excerpt") or "")]
+    for key in ("claims", "facts"):
+        for item in packet.get(key) or []:
+            if isinstance(item, dict):
+                parts.extend(str(item.get(k) or "") for k in ("statement", "text", "fact_id"))
+    for quantity in packet.get("allowed_quantities") or []:
+        parts.append(str(quantity))
+    corpus = " ".join(parts)
+    stems = {_v2_hindi_stem(tok) for tok in _V2_HEADLINE_TOKEN_RE.findall(corpus)}
+    stems.discard("")
+    return corpus, stems
+
+
+def sanitize_hook_headline(
+    raw: Any,
+    fact_packet: dict[str, Any] | None = None,
+    *,
+    fallback_text: str = "",
+) -> str:
+    """Return a 3–5 word Devanagari Frame 0 badge grounded in approved facts."""
+    packet = fact_packet if isinstance(fact_packet, dict) else {}
+    corpus, fact_stems = _v2_fact_corpus(packet)
+    allowed_numbers = {
+        str(q).replace(",", "").strip()
+        for q in (packet.get("allowed_quantities") or [])
+    } | set(re.findall(r"\d+", corpus.replace(",", "")))
+
+    cleaned = re.sub(r"[#\"'“”‘’*_\-:।,;!?]", " ", str(raw or ""))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    tokens = [tok for tok in _V2_HEADLINE_TOKEN_RE.findall(cleaned) if tok]
+    fallback_tokens = [
+        tok for tok in _V2_HEADLINE_TOKEN_RE.findall(
+            re.sub(r"[#\"'“”‘’*_\-:।,;!?]", " ", str(fallback_text or ""))
+        ) if tok
+    ]
+
+    def grounded(token: str) -> bool:
+        if token.isdigit():
+            return token in allowed_numbers
+        stem = _v2_hindi_stem(token)
+        return bool(stem) and (stem in fact_stems or token in _V2_HEADLINE_FILLER)
+
+    kept: list[str] = []
+    for token in tokens + fallback_tokens:
+        if len(kept) >= V2_HEADLINE_MAX_WORDS:
+            break
+        if grounded(token) and token not in kept:
+            kept.append(token)
+    # Keep only headlines with at least one real grounded content word.
+    if len(kept) < V2_HEADLINE_MIN_WORDS or not any(
+        tok not in _V2_HEADLINE_FILLER and not tok.isdigit() for tok in kept
+    ):
+        return ""
+    headline = " ".join(kept).strip()
+    blocked, _ = _v2_has_unsupported_number_or_fact(headline, packet)
+    if blocked or re.search(r"[A-Za-z]", headline) or len(headline) > V2_HEADLINE_MAX_CHARS:
+        return ""
+    return headline + ("!" if not headline.endswith(("!", "?")) else "")
+
+
 def _v2_normalize(
     data: dict[str, Any], idea: dict[str, Any], fact_packet: dict[str, Any]
 ) -> dict[str, Any]:
@@ -3802,6 +3896,7 @@ def _v2_normalize(
     motions = ["punch_in", "detail_crop", "pull_out", "reveal", "punch_in", "pull_out"]
     sfxs = ["boom", "whoosh", "pulse", "riser", "chime", "boom"]
     scenes: list[dict[str, Any]] = []
+    hook_line = ""
     for index, raw in enumerate(raw_scenes):
         if not isinstance(raw, dict):
             raw = {}
@@ -3811,9 +3906,13 @@ def _v2_normalize(
             motion = motions[index] if index < len(motions) else "pull_out"
         if sfx not in _V2_VISUAL_SFX:
             sfx = sfxs[index] if index < len(sfxs) else "pulse"
+        raw_text = str(raw.get("text") or "")
+        if index == 0:
+            first = (raw_text.splitlines() or [""])[0]
+            hook_line = " ".join(re.split(r"[।!?]", first, maxsplit=1)[0].split())
         scenes.append(
             {
-                "text": " ".join(str(raw.get("text") or "").split()),
+                "text": " ".join(raw_text.split()),
                 "claim_ids": _v2_scene_claim_ids(raw),
                 "visual_prompt": " ".join(
                     str(raw.get("visual_prompt") or raw.get("image_prompt") or "").split()
@@ -3835,6 +3934,10 @@ def _v2_normalize(
         "metadata": {"fact_packet": fact_packet},
     }, idea=idea)
     return {
+        "hook_headline": sanitize_hook_headline(
+            data.get("hook_headline"), fact_packet, fallback_text=hook_line
+        ),
+        "hook_line": hook_line,
         "title": clean["title"],
         "description": clean["description"],
         "tags": clean["tags"],
@@ -4401,8 +4504,24 @@ def v2_hard_failures(package: dict[str, Any], fact_packet: dict[str, Any]) -> li
     if package.get("fallback"):
         fail("fallback scripts are prohibited")
     dev_words = [word for word in script.split() if _DEVANAGARI_RE.search(word)]
-    if not (66 <= len(dev_words) <= 90):
-        fail(f"spoken Devanagari word count {len(dev_words)} is outside 66-90")
+    if not (V2_HARD_WORD_MIN <= len(dev_words) <= V2_HARD_WORD_MAX):
+        fail(
+            f"spoken Devanagari word count {len(dev_words)} is outside "
+            f"{V2_HARD_WORD_MIN}-{V2_HARD_WORD_MAX}"
+        )
+
+    headline = str(package.get("hook_headline") or "").strip()
+    if not headline or sanitize_hook_headline(headline, fact_packet) != headline:
+        fail("hook_headline must be a 3–5 word Devanagari badge grounded in approved facts")
+    hook_line = str(package.get("hook_line") or "").strip()
+    if not hook_line and scene_texts:
+        hook_line = " ".join(re.split(r"[।!?\n]", scene_texts[0], maxsplit=1)[0].split())
+    hook_line_words = [word for word in hook_line.split() if _DEVANAGARI_RE.search(word)]
+    if not (V2_HOOK_LINE_MIN_WORDS <= len(hook_line_words) <= V2_HOOK_LINE_MAX_WORDS):
+        fail(
+            f"hook Line 1 has {len(hook_line_words)} words, needs "
+            f"{V2_HOOK_LINE_MIN_WORDS}-{V2_HOOK_LINE_MAX_WORDS} punchy words"
+        )
 
     approved = _v2_claim_id_set(fact_packet)
     cited_any = False
@@ -4498,8 +4617,9 @@ def v2_hard_failures(package: dict[str, Any], fact_packet: dict[str, Any]) -> li
     if "क्या आप जानते हैं" in hook or "दोस्तों" in hook:
         fail("hook uses a banned generic opener")
     payoff = " ".join(scene_texts[-2:]) if len(scene_texts) >= 2 else full_text
-    if scene_texts and scene_texts[-1].strip().endswith("?"):
-        fail("final shot ends on an unanswered question")
+    final_shot = scene_texts[-1].strip() if scene_texts else ""
+    if "?" in final_shot and not _V2_BINARY_CTA_RE.search(final_shot):
+        fail("final shot ends on an unanswered question (use a crisp binary CTA instead)")
     if ("?" in hook or "?" in (script.split("।")[0] if "।" in script else script[:120])) and len(payoff.strip()) < 12:
         fail("hook is never answered by the payoff")
     return failures
@@ -4519,19 +4639,20 @@ def _v2_script_word_count(package: dict[str, Any]) -> int:
 
 _V2_WORD_REPAIR_SYSTEM_PROMPT = """You are a Hindi copy editor for Klipr.
 Return STRICT JSON only: {"texts":["...","...","...","...","...","..."]}.
-Rewrite the six supplied Devanagari Hindi scene texts so the total is 68–84 Devanagari words (target ~78, 11–14 per shot, safety margin inside 66-90). Keep the same story order, the same facts, every supported month/date/year and the opening contradiction.
+Rewrite the six supplied Devanagari Hindi scene texts so the total is 48–62 Devanagari words (target ~55, 8–11 per shot, safety margin inside 46-66, ~19–24s spoken). Keep the same story order, the same facts, every supported month/date/year and the opening anomaly.
+Line 1 of shot 1 must be 7–11 punchy spoken Hindi words stating the shocking anomaly/conflict directly (no location preamble, no vague question). End on a concrete payoff followed by a crisp binary comment question ("हाँ या ना?" / "सच या झूठ?").
 Do NOT introduce any new number, rupee amount, date, or Hindi number word that is not listed in allowed_quantities. Trim/replace phrasing instead of expanding.
-Each text must be pure spoken bolchal Hindi only: short punchy lines, no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Avoid newsreader/cliché phrases; keep the ending as a concrete payoff. Never repeat the same phrase in adjacent lines. Follow any story-specific rules supplied in the fact packet section only when they apply to THIS story."""
+Each text must be pure spoken bolchal Hindi only: short punchy lines, no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Avoid newsreader/cliché phrases. Never repeat the same phrase in adjacent lines. Follow any story-specific rules supplied in the fact packet section only when they apply to THIS story."""
 
 
 _V2_QA_REPAIR_SYSTEM_PROMPT = """You are a Hindi script editor for Klipr.
 Return STRICT JSON only: {"texts":["...","...","...","...","...","..."]}.
 Rewrite ONLY the six supplied Devanagari Hindi scene texts. Fix ONLY the flagged issues; preserve all passing lines and claim citations. Keep the same story order, the same approved facts, every supported month/date/year and the same visual beats. Fix broken gender agreement, weak hooks, unsupported claims, newsreader/textbook Hindi, repetition, and flat chronological endings.
-Do NOT introduce any new number, rupee amount, date, or Hindi number word that is not listed in allowed_quantities. Trim/replace phrasing instead of expanding — keep total spoken Devanagari words between 68 and 84 (safety margin inside 66-90).
-Use punchy 6–12 word lines where natural. Prefer spoken words like "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला" when context fits.
+Do NOT introduce any new number, rupee amount, date, or Hindi number word that is not listed in allowed_quantities. Trim/replace phrasing instead of expanding — keep total spoken Devanagari words between 48 and 62 (safety margin inside 46-66, ~19–24s).
+Use punchy 5–9 word lines where natural. Prefer spoken words like "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला" when context fits.
 BANNED: "अंतरिक्ष के इस आधुनिक युग में", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया".
 Follow any story-specific rules supplied in the fact packet section only when they apply to THIS story. Never repeat the same phrase in adjacent lines.
-Each text must be pure spoken Hindi only: no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Never open with "क्या आप जानते हैं", "क्या आपने कभी सोचा है" or "दोस्तों". End with a concrete surprise/payoff using only an allowed quantity from the fact packet (never invent)."""
+Each text must be pure spoken Hindi only: no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Line 1 of shot 1 must be 7–11 punchy words stating the anomaly directly — never open with "क्या आप जानते हैं", "क्या आपने कभी सोचा है", "दोस्तों", "एक ऐसा अनोखा इलाका है" or a vague philosophical question. End with a concrete payoff using only an allowed quantity from the fact packet (never invent), followed by a crisp binary comment question ("हाँ या ना?" / "सच या झूठ?")."""
 
 
 def _v2_repair_texts(
@@ -4554,7 +4675,7 @@ def _v2_repair_texts(
         )
         + "\n\n"
         + _v2_fact_text(fact_packet or package.get("fact_packet") or {})
-        + "\n\nReturn only the corrected six texts as JSON. Total 68-84 words (target ~78, safety margin inside 66-90). Preserve every supported date/month/year and allowed quantity exactly; introduce no new number, month, date, year, entity, mechanism or causal claim. Do NOT introduce any new number, rupee amount, date, or Hindi number word that is not listed in allowed_quantities. Trim/replace phrasing instead of expanding. End with a concrete payoff using only an allowed quantity from the fact packet."
+        + "\n\nReturn only the corrected six texts as JSON. Total 48-62 words (target ~55, safety margin inside 46-66, ~19-24s). Line 1 of shot 1 must be 7-11 punchy words stating the anomaly directly (no preamble). Preserve every supported date/month/year and allowed quantity exactly; introduce no new number, month, date, year, entity, mechanism or causal claim. Do NOT introduce any new number, rupee amount, date, or Hindi number word that is not listed in allowed_quantities. Trim/replace phrasing instead of expanding. End with a concrete payoff using only an allowed quantity from the fact packet, then a crisp binary comment question ('हाँ या ना?' / 'सच या झूठ?')."
     )
     data: dict[str, Any] | None = None
     if _clean_value(getattr(config, "gemini_api_key", "")):
@@ -4596,7 +4717,7 @@ def _v2_repair_word_count(
     feedback: str | None,
     fact_packet: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Ask the approved writer to re-budget its own six texts to exactly 78 words."""
+    """Ask the approved writer to re-budget its own six texts to ~55 words (19–24s)."""
     scenes = package.get("scenes") or []
     fp = fact_packet or package.get("fact_packet") or {}
     prompt = (
@@ -4609,10 +4730,11 @@ def _v2_repair_word_count(
         )
         + "\n\n"
         + _v2_fact_text(fp)
-        + "\n\nEach returned text must be EXACTLY 13 Devanagari words (total 78). "
+        + "\n\nEach returned text must be ~9 Devanagari words (total 48–62, target ~55, ~19–24s spoken). "
+        "Line 1 of shot 1 must be 7–11 punchy words stating the anomaly directly; close with a crisp binary comment question ('हाँ या ना?'). "
         "Keep the meaning and claim IDs unchanged. Return only the JSON object. "
         "Do NOT introduce any new number, rupee amount, date, or Hindi number word that is not listed in allowed_quantities. "
-        "Trim/replace phrasing instead of expanding — keep total spoken Devanagari words between 68 and 84 (safety margin inside 66-90)."
+        "Trim/replace phrasing instead of expanding — keep total spoken Devanagari words between 48 and 62 (safety margin inside 46-66)."
     )
     if feedback:
         prompt += "\nStrict QA also said: " + truncate(str(feedback), 500)
@@ -4732,10 +4854,11 @@ def generate_v2_package(
         count = _v2_script_word_count(package)
         repair = (
             f"Previous draft had {count} Devanagari words; the required range is "
-            "72–84 (target 78). Keep all six scenes, the same approved claim IDs "
-            "and the same story, but rewrite every scene text to land on exactly "
-            "78 words total. The script must equal the six scene texts joined "
-            "with single spaces."
+            "48–62 (target ~55, ~19–24s spoken). Keep all six scenes, the same "
+            "approved claim IDs and the same story, but rewrite every scene text "
+            "to land on 48–62 words total, with Line 1 stating the anomaly in "
+            "7–11 words and a crisp binary comment question at the end. "
+            "The script must equal the six scene texts joined with single spaces."
         )
         combined = f"{truncate(str(feedback), 600)} {repair}" if feedback else repair
         package = _v2_repair_word_count(package, config, combined, fact_packet)

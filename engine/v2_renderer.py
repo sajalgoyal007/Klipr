@@ -115,8 +115,69 @@ _WHITE = "&H00FFFFFF&"
 _GOLD = "&H0052D5FF&"  # ASS uses BGR: #FFD552
 _BLACK = "&H00000000&"
 _POSITION = r"{\pos(330,800)}"
+_BADGE_STYLE_NAME = "HookBadge"
+_BADGE_STYLE = (
+    f"Style: {_BADGE_STYLE_NAME},{_FONT},46,{_WHITE},{_WHITE},{_BLACK},"
+    "&H58000000&,-1,0,0,0,100,100,0,0,3,10,0,5,0,60,60,1"
+)
+_BADGE_POSITION = r"{\an5\pos(360,430)\fad(60,240)}"
+_BADGE_START = 0.0
+_BADGE_END = 1.8
+FIRST_BEAT_MAX_SECONDS = 1.6
+FIRST_BEAT_MIN_SECONDS = 1.2
 
 _IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".ppm", ".tif", ".tiff"}
+
+
+def beat_durations(
+    boundaries: list[float],
+    first_beat_max: float = FIRST_BEAT_MAX_SECONDS,
+    first_beat_min: float = FIRST_BEAT_MIN_SECONDS,
+) -> list[float]:
+    """Split 6 scene boundaries into 12 beats; cap Beat 1 at 1.2–1.6s.
+
+    Scene 0 is split asymmetrically so the visual state changes before the
+    2-second swipe point without adding plates or changing total duration.
+    """
+    spans = [max(0.0, b - a) for a, b in zip(boundaries, boundaries[1:])]
+    if len(spans) != SCENES:
+        raise ValueError("beat_durations requires 6 scene spans (7 boundaries)")
+    durations: list[float] = []
+    for scene, span in enumerate(spans):
+        if scene == 0:
+            first = min(first_beat_max, max(first_beat_min, span * 0.4))
+            first = max(0.0, min(first, span * 0.65))
+        else:
+            first = span / BEATS_PER_SCENE
+        durations.extend([first, span - first])
+    return durations
+
+
+def _clean_hook_headline(raw: Any) -> str:
+    """Keep a safe 3–5 word Devanagari Frame 0 badge (no ASS override chars)."""
+    text = re.sub(r"[{}\\\r\n]", " ", str(raw or ""))
+    tokens = [tok for tok in re.findall(r"[\u0900-\u097F]+|\d+", text) if tok]
+    if not (3 <= len(tokens) <= 5):
+        return ""
+    badge = " ".join(tokens)
+    if len(badge) > 40:
+        return ""
+    return badge + ("!" if not badge.endswith(("!", "?")) else "")
+
+
+def _append_hook_badge(path: Path, headline: str) -> None:
+    """Add the upper-middle HookBadge style and 0.0–1.8s event to an ASS file."""
+    badge = _clean_hook_headline(headline)
+    if not badge:
+        return
+    content = path.read_text(encoding="utf-8")
+    if _BADGE_STYLE not in content:
+        content = content.replace("[Events]", _BADGE_STYLE + "\n\n[Events]", 1)
+    event = (
+        f"Dialogue: 1,{_timestamp(_BADGE_START)},{_timestamp(_BADGE_END)},"
+        f"{_BADGE_STYLE_NAME},,0,0,0,,{_BADGE_POSITION}{badge}"
+    )
+    path.write_text(content.rstrip() + "\n" + event + "\n", encoding="utf-8")
 
 
 def _timestamp(seconds: float) -> str:
@@ -162,7 +223,12 @@ def _karaoke_text(chunk: list[dict], active: int) -> str:
     return "".join(parts).rstrip()
 
 
-def build_ass(words: list[dict], destination: Path, config: Config = CFG) -> Path:
+def build_ass(
+    words: list[dict],
+    destination: Path,
+    config: Config = CFG,
+    hook_headline: str = "",
+) -> Path:
     """Write a Devanagari karaoke ASS track positioned at ``pos(330,886)``.
 
     Captions use 2–4 words per chunk across at most two lines. The currently
@@ -208,6 +274,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 f"{_POSITION}{text}"
             )
     destination.write_text(head + "\n".join(lines) + "\n", encoding="utf-8")
+    _append_hook_badge(destination, hook_headline)
     log.info("V2 ASS captions: %s event(s) → %s", len(lines), destination.name)
     return destination
 
@@ -327,6 +394,7 @@ def render_v2_video(
     workdir: Path | None = None,
     captions_path: Path | None = None,
     vo_path: Path | None = None,
+    hook_headline: str = "",
 ) -> dict[str, Any]:
     """Render up to six scenes into twelve beats and a captioned final video.
 
@@ -341,8 +409,6 @@ def render_v2_video(
     if len(shots) != SCENES or len(images) != SCENES or not all(Path(p).is_file() for p in images):
         raise RuntimeError("V2 requires six approved shots and six generated images")
     scene_count = SCENES
-    beat_count = scene_count * BEATS_PER_SCENE
-    beat_duration = duration / beat_count
     boundaries = [0.0]
     word_offset = 0
     for shot in shots[:-1]:
@@ -365,12 +431,13 @@ def render_v2_video(
         if captions_path and Path(captions_path).exists():
             if Path(captions_path).resolve() != captions.resolve():
                 shutil.copyfile(captions_path, captions)
+            _append_hook_badge(captions, hook_headline)
         else:
-            build_ass(words, captions, config)
+            build_ass(words, captions, config, hook_headline=hook_headline)
         checkpoints.append(checkpoint("captions_ready"))
+        durations = beat_durations(boundaries)
 
         for scene in range(scene_count):
-            beat_duration = (boundaries[scene + 1] - boundaries[scene]) / BEATS_PER_SCENE
             source = Path(images[scene])
             suffix = source.suffix.lower() if source.suffix.lower() in _IMAGE_SUFFIXES else ".jpg"
             local = workspace / f"scene_{scene:02d}{suffix}"
@@ -381,6 +448,7 @@ def render_v2_video(
             try:
                 for beat in range(BEATS_PER_SCENE):
                     index = scene * BEATS_PER_SCENE + beat
+                    beat_duration = durations[index]
                     clip = workspace / f"beat_{index:02d}.mp4"
                     reveal = scene == min(3, scene_count - 1) and beat == 1
                     _render_beat(

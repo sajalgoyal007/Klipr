@@ -27,6 +27,7 @@ from config import CFG
 def _valid_package(scene_texts: list[str]) -> dict:
     return {
         "title": "टेस्ट #Shorts",
+        "hook_headline": "सिग्नल में दिक्कत!",
         "script": " ".join(scene_texts),
         "scenes": [
             {
@@ -42,12 +43,12 @@ def _valid_package(scene_texts: list[str]) -> dict:
 
 
 _SCENE_TEXTS = [
-    "सैटेलाइट का टेस्ट हुआ सिग्नल में दिक्कत पता चला सच खुला राज आज",
-    "मैदान में टीम पहुंची और रुकावट का हल खोजा गया",
-    "लकड़ी की गाड़ी लाए जहां चुंबकीय असर न हो टेस्ट साफ चला",
-    "सैटेलाइट का सिग्नल मिला टीम को राहत मिली काम आगे बढ़ा",
-    "असल वजह समझ आई और गलत जगह की गलती पकड़ में आ गई",
-    "जुगाड़ से काम हुआ और सैटेलाइट का रास्ता साफ हो गया",
+    "सैटेलाइट का टेस्ट हुआ सिग्नल में बड़ी दिक्कत आई",
+    "मैदान में टीम पहुंची रुकावट का हल खोजा",
+    "लकड़ी की गाड़ी लाए चुंबकीय असर न हो",
+    "टेस्ट साफ चला सिग्नल मिला टीम को राहत",
+    "असल वजह समझ आई गलत जगह थी पकड़",
+    "जुगाड़ से रास्ता साफ हुआ सच ये है हाँ या ना?",
 ]
 
 
@@ -114,7 +115,7 @@ class OvernightFixesTests(unittest.TestCase):
 
     def test_grounded_77_passes_with_warning_but_ungrounded_is_blocked(self):
         package = _valid_package(_SCENE_TEXTS)
-        fact_packet = {"facts": [{"fact_id": "c1", "statement": "approved fact", "allowed_quantities": []}]}
+        fact_packet = {"facts": [{"fact_id": "c1", "statement": "सैटेलाइट का टेस्ट हुआ सिग्नल में दिक्कत पता चला", "allowed_quantities": []}]}
         cfg = replace(CFG, groq_api_key="g")
         grounded_review = {
             "hook": 11, "incident": 12, "factual_grounding": 25,

@@ -322,6 +322,7 @@ def _v2_metadata(
     breakdown = qa.get("breakdown") if isinstance(qa.get("breakdown"), dict) else {}
     return {
         "pipeline": "cinematic_story",
+        "hook_headline": str(package.get("hook_headline") or ""),
         "writer_model": str(package.get("writer_model") or V2_WRITER_MODEL),
         "reviewer_model": str(qa.get("reviewer_model") or V2_REVIEWER_MODEL),
         "qa_mode": str(qa.get("qa_mode") or "strict_independent_review"),
@@ -660,7 +661,8 @@ class Producer:
         assert package is not None and qa is not None
         script = str(package.get("script") or "").strip()
         scenes = list(package.get("scenes") or [])
-        if len(scenes) != 6 or len(script.split()) < 72:
+        from llm import V2_HARD_WORD_MAX, V2_HARD_WORD_MIN
+        if len(scenes) != 6 or not V2_HARD_WORD_MIN <= len(script.split()) <= V2_HARD_WORD_MAX:
             return self._skip_v2(idea_id, "V2 writer returned an invalid 6-scene package")
 
         cache_dir = workspace_cache(self.cfg, idea_id) if self.cfg.v2_stage_cache_enabled else None
@@ -758,6 +760,7 @@ class Producer:
             config=self.cfg,
             workdir=renderdir,
             vo_path=workdir / "audio" / "vo.wav",
+            hook_headline=str(package.get("hook_headline") or ""),
         )
         checkpoint("render_pipeline_done", idea_id=idea_id, duration=reel.get("duration"), size_bytes=reel.get("size"))
 
