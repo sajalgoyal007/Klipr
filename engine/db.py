@@ -6,6 +6,7 @@ through this module so the pipeline stages stay free of SQL/PostgREST details.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -171,6 +172,61 @@ _TOPIC_ALIASES: tuple[tuple[str, str], ...] = (
 _DEVANAGARI_MATRAS = re.compile(r"[\u093e-\u094c\u094d\u093c\u0902\u0903\u094e-\u0951]")
 
 
+def _canonical_story_key(value: Any) -> str:
+    """Normalize a story field for exact canonical_topic/claim/payoff dedup."""
+    text = str(value or "").lower()
+    text = _DEVANAGARI_MATRAS.sub("", text)
+    text = re.sub(r"[\W_]+", " ", text, flags=re.UNICODE)
+    return " ".join(text.split())
+
+
+def _story_identity_parts(row: dict[str, Any]) -> tuple[str, str, str]:
+    """Derive normalized (canonical_topic, central_claim, payoff) from a row."""
+    data = row if isinstance(row, dict) else {}
+    metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+    packet = metadata.get("fact_packet") if isinstance(metadata.get("fact_packet"), dict) else {}
+    facts = packet.get("facts") or packet.get("claims") or []
+    first_fact = facts[0] if facts and isinstance(facts[0], dict) else {}
+    script = str(data.get("script") or "")
+    topic = (
+        data.get("canonical_topic")
+        or metadata.get("canonical_topic")
+        or packet.get("topic")
+        or data.get("topic")
+        or data.get("title")
+        or ""
+    )
+    claim = (
+        data.get("central_claim")
+        or metadata.get("central_claim")
+        or first_fact.get("statement")
+        or metadata.get("hook_line")
+        or (script.split("।")[0] if script else "")
+    )
+    payoff = (
+        data.get("payoff")
+        or metadata.get("payoff")
+        or (script[-160:] if script else "")
+        or metadata.get("hook_headline")
+        or ""
+    )
+    return (
+        _canonical_story_key(topic)[:160],
+        _canonical_story_key(claim)[:160],
+        _canonical_story_key(payoff)[:160],
+    )
+
+
+def _story_identity_key(row: dict[str, Any]) -> str:
+    """Fingerprint the normalized canonical_topic + central_claim + payoff triple."""
+    topic, claim, payoff = _story_identity_parts(row)
+    if not any((topic, claim, payoff)):
+        return ""
+    canonical_topic = " ".join(sorted(topic_concepts(topic))[:8]) or topic
+    payload = "|".join((canonical_topic, claim, payoff))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+
+
 def _normalize_topic_id(value: Any) -> str:
     """Collapse scout suffixes (`<bank_id>_fresh_<ts>`) to the base topic ID."""
     text = str(value or "").strip().lower()
@@ -208,9 +264,12 @@ def topic_concepts(value: Any) -> set[str]:
 
 
 def _topics_collide(a: dict[str, Any], b: dict[str, Any]) -> bool:
-    """Compare story-bank ID, normalized title and key entities."""
+    """Compare story-bank ID, canonical story key, normalized title and entities."""
     id_a, id_b = a.get("id") or "", b.get("id") or ""
     if id_a and id_a == id_b:
+        return True
+    key_a, key_b = a.get("story_key") or "", b.get("story_key") or ""
+    if key_a and key_a == key_b:
         return True
     title_a, title_b = _title_norm(a.get("title")), _title_norm(b.get("title"))
     if title_a and title_a == title_b:
@@ -240,6 +299,9 @@ def _fingerprint(row: dict[str, Any]) -> dict[str, Any]:
     parts = [
         row.get("title"),
         row.get("source_video_id"),
+        row.get("canonical_topic"),
+        row.get("central_claim"),
+        row.get("payoff"),
         packet.get("topic"),
         " ".join(str(term) for term in (packet.get("hook_terms") or [])),
     ]
@@ -249,6 +311,7 @@ def _fingerprint(row: dict[str, Any]) -> dict[str, Any]:
         "id": _normalize_topic_id(row.get("source_video_id")),
         "title": _title_norm(row.get("title")),
         "concepts": topic_concepts(" ".join(str(p or "") for p in parts)),
+        "story_key": _story_identity_key(row),
     }
 
 
@@ -416,6 +479,9 @@ class Database:
             packet = metadata.get("fact_packet") if isinstance(metadata.get("fact_packet"), dict) else {}
             parts = [
                 normalized.get("title"),
+                normalized.get("canonical_topic"),
+                normalized.get("central_claim"),
+                normalized.get("payoff"),
                 packet.get("topic"),
                 " ".join(str(term) for term in (packet.get("hook_terms") or [])),
             ]
@@ -423,6 +489,7 @@ class Database:
                 "id": "",
                 "title": _title_norm(normalized.get("title")),
                 "concepts": topic_concepts(" ".join(str(p or "") for p in parts)),
+                "story_key": _story_identity_key(normalized),
             })
         for row in completed:
             fingerprints.append(_fingerprint(_normalize_row(row, from_idea=True)))

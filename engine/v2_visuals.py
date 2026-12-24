@@ -69,9 +69,11 @@ _DIVERSITY = (
     "Indian men in kurta-dhoti or trousers-shirt, never saree-like drapes on men"
 )
 _HOOK_FRAME0 = (
-    "Frame 0 hook: show the story's core contradiction subject immediately and "
-    "literally in the first shot, matching the exact era, setting, and hardware "
-    "described in THIS story's fact_packet. Never show an empty room or unrelated "
+    "Frame 0 hook: open directly on the story's core puzzle, impossible object, "
+    "or decisive action up close in the very first frame — the central anomaly "
+    "subject fills the frame, matching the exact era, setting, and hardware "
+    "described in THIS story's fact_packet. NEVER use a generic establishing "
+    "shot, wide aerial landscape, empty skyline, empty room, or decorative "
     "scenery; never invent props or vehicles from other stories."
 )
 _HARDWARE = (

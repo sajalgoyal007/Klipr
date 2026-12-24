@@ -6,18 +6,19 @@ Only runs when auto-publish is explicitly enabled and YouTube is connected.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import requests
 
 from db import Database
-from config import CFG
+from config import CFG, Config
 
 log = logging.getLogger("klipr.uploader")
 TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
@@ -25,6 +26,83 @@ UPLOAD_ENDPOINT = (
     "https://www.googleapis.com/upload/youtube/v3/videos"
     "?uploadType=resumable&part=snippet,status"
 )
+
+# Cross-process publish guard: two uploads ~15s apart (Shorts #58/#59) slipped
+# through the per-draft publication_claim because nothing serialized or spaced
+# uploads globally. The exclusive lockfile works across Render workers/processes
+# and the DB cooldown check stops rapid back-to-back uploads even after restart.
+try:
+    PUBLISH_COOLDOWN_SECONDS = max(
+        0.0, float(os.getenv("PUBLISH_COOLDOWN_SECONDS", "90"))
+    )
+except ValueError:
+    PUBLISH_COOLDOWN_SECONDS = 90.0
+PUBLISH_LOCK_TIMEOUT_SECONDS = 300.0
+
+
+@contextlib.contextmanager
+def _global_publish_lock(
+    db: Database, config: Config = CFG
+) -> Iterator[None]:
+    """Acquire an exclusive cross-process publish lock and enforce cooldown.
+
+    Yields only when no other process is uploading and no draft was published
+    inside PUBLISH_COOLDOWN_SECONDS. Raises RuntimeError on lock/cooldown
+    contention so publish_draft can return a clean skip reason.
+    """
+    lock_dir = config.temp_dir / "publish_locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_file = lock_dir / "youtube_publish.lock"
+    token = uuid.uuid4().hex
+    deadline = time.monotonic() + PUBLISH_LOCK_TIMEOUT_SECONDS
+    while True:
+        try:
+            fd = os.open(str(lock_file), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            try:
+                os.write(fd, token.encode("ascii"))
+            finally:
+                os.close(fd)
+            break
+        except FileExistsError:
+            try:
+                age = time.time() - lock_file.stat().st_mtime
+            except FileNotFoundError:
+                continue
+            if age > PUBLISH_LOCK_TIMEOUT_SECONDS:
+                log.warning("V2 publish lock stale (%.1fs) — reclaiming", age)
+                try:
+                    lock_file.unlink()
+                except FileNotFoundError:
+                    pass
+                continue
+            if time.monotonic() >= deadline:
+                raise RuntimeError("global publish lock busy")
+            time.sleep(0.25)
+    try:
+        if PUBLISH_COOLDOWN_SECONDS > 0:
+            cutoff = datetime.now(timezone.utc) - timedelta(seconds=PUBLISH_COOLDOWN_SECONDS)
+            recent_data = (
+                db.client.table("drafts")
+                .select("id,published_at")
+                .gt("published_at", cutoff.isoformat())
+                .order("published_at", desc=True)
+                .limit(5)
+                .execute()
+                .data
+            )
+            recent = recent_data if isinstance(recent_data, list) else []
+            if recent:
+                raise RuntimeError(
+                    f"publish cooldown active ({PUBLISH_COOLDOWN_SECONDS:.0f}s): "
+                    f"draft {recent[0].get('id')} published at {recent[0].get('published_at')}"
+                )
+        yield
+    finally:
+        try:
+            if lock_file.read_text(encoding="utf-8").strip() == token:
+                lock_file.unlink()
+        except OSError:
+            pass
 
 
 def _google_error(response: requests.Response) -> str:
@@ -125,6 +203,24 @@ def publish_draft(db: Database, draft: dict[str, Any], *, allow_v2: bool = False
         return {"published": False, "reason": "already published"}
     if draft.get("status") == "rejected":
         return {"published": False, "reason": "QA rejected"}
+    try:
+        with _global_publish_lock(db, CFG):
+            return _publish_draft_locked(db, draft, settings, allow_v2=allow_v2)
+    except RuntimeError as exc:
+        message = str(exc)
+        if "publish" in message and ("cooldown" in message or "lock" in message):
+            log.warning("V2 publish guard blocked draft %s: %s", draft.get("id"), message)
+            return {"published": False, "reason": message}
+        raise
+
+
+def _publish_draft_locked(
+    db: Database,
+    draft: dict[str, Any],
+    settings: dict[str, Any],
+    *,
+    allow_v2: bool = False,
+) -> dict[str, Any]:
     tokens = settings.get("youtube_tokens") or {}
     if not isinstance(tokens, dict):
         tokens = {}

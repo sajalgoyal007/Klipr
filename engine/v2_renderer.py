@@ -123,6 +123,14 @@ _BADGE_STYLE = (
 _BADGE_POSITION = r"{\an5\pos(360,430)\fad(60,240)}"
 _BADGE_START = 0.0
 _BADGE_END = 1.8
+_NUMBER_STYLE_NAME = "NumberPlate"
+_NUMBER_STYLE = (
+    f"Style: {_NUMBER_STYLE_NAME},{_FONT},74,{_GOLD},{_GOLD},{_BLACK},"
+    "&H70000000&,-1,0,0,0,100,100,0,0,3,12,0,5,0,60,60,1"
+)
+_NUMBER_POSITION = (r"{\an5\pos(360,560)\fscx80\fscy80"
+                    r"\t(0,220,\fscx100\fscy100)\fad(60,240)}")
+_NUMBER_START = 0.05
 FIRST_BEAT_MAX_SECONDS = 1.6
 FIRST_BEAT_MIN_SECONDS = 1.2
 
@@ -180,6 +188,33 @@ def _append_hook_badge(path: Path, headline: str) -> None:
     path.write_text(content.rstrip() + "\n" + event + "\n", encoding="utf-8")
 
 
+def _clean_number_overlay(raw: Any) -> str:
+    """Keep only safe digits / approved unit marks for a deterministic ASS plate."""
+    text = str(raw or "").translate(
+        str.maketrans("०१२३४५६७८९", "0123456789")
+    )
+    text = re.sub(r"[{}\\\r\n]", " ", text)
+    text = re.sub(r"[^\d.,%xX×·\s\u0900-\u097F]", " ", text)
+    tokens = [tok for tok in text.split() if tok]
+    overlay = " · ".join(tokens[:3])
+    return overlay[:26].strip()
+
+
+def _append_number_overlay(path: Path, overlay: str) -> None:
+    """Add a deterministic animated ASS number plate for number/math Shorts."""
+    clean = _clean_number_overlay(overlay)
+    if not clean:
+        return
+    content = path.read_text(encoding="utf-8")
+    if _NUMBER_STYLE_NAME not in content:
+        content = content.replace("[Events]", _NUMBER_STYLE + "\n\n[Events]", 1)
+    event = (
+        f"Dialogue: 2,{_timestamp(_NUMBER_START)},{_timestamp(_BADGE_END)},"
+        f"{_NUMBER_STYLE_NAME},,0,0,0,,{_NUMBER_POSITION}{clean}"
+    )
+    path.write_text(content.rstrip() + "\n" + event + "\n", encoding="utf-8")
+
+
 def _timestamp(seconds: float) -> str:
     centiseconds = max(0, int(round(seconds * 100)))
     hours, remainder = divmod(centiseconds, 360_000)
@@ -188,8 +223,8 @@ def _timestamp(seconds: float) -> str:
     return f"{hours}:{minutes:02d}:{secs:02d}.{cents:02d}"
 
 
-def _chunks(words: list[dict], max_words: int = 4) -> list[list[dict]]:
-    """Group 2–4 whole tokens per caption chunk (never split a conjunct)."""
+def _chunks(words: list[dict], max_words: int = 3) -> list[list[dict]]:
+    """Group balanced 2–3 whole tokens per caption chunk (no orphan flashes)."""
     chunks: list[list[dict]] = []
     current: list[dict] = []
     for item in words or []:
@@ -201,12 +236,22 @@ def _chunks(words: list[dict], max_words: int = 4) -> list[list[dict]]:
         clean = dict(item)
         clean["word"] = token
         current.append(clean)
-        if len(current) >= max_words or any(mark in token for mark in "।॥.!?"):
+        if len(current) >= max_words or (
+            len(current) >= 2 and any(mark in token for mark in "।॥.!?")
+        ):
             chunks.append(current)
             current = []
     if current:
-        chunks.append(current)
-    return chunks
+        if len(current) == 1 and chunks:
+            if len(chunks[-1]) < max_words:
+                chunks[-1].extend(current)
+            else:
+                # Rebalance a 3+1 tail into 2+2 instead of flashing one word.
+                tail = chunks[-1].pop()
+                chunks.append([tail, current[0]])
+        else:
+            chunks.append(current)
+    return [chunk for chunk in chunks if chunk]
 
 
 def _karaoke_text(chunk: list[dict], active: int) -> str:
@@ -228,10 +273,11 @@ def build_ass(
     destination: Path,
     config: Config = CFG,
     hook_headline: str = "",
+    number_overlay: str = "",
 ) -> Path:
     """Write a Devanagari karaoke ASS track positioned at ``pos(330,886)``.
 
-    Captions use 2–4 words per chunk across at most two lines. The currently
+    Captions use balanced 2–3 words per chunk across at most two lines. The currently
     spoken word is highlighted in full with ASS ``\\k``, inactive words stay
     white, and there is a 4 px black outline for legibility over any plate.
     """
@@ -275,6 +321,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             )
     destination.write_text(head + "\n".join(lines) + "\n", encoding="utf-8")
     _append_hook_badge(destination, hook_headline)
+    _append_number_overlay(destination, number_overlay)
     log.info("V2 ASS captions: %s event(s) → %s", len(lines), destination.name)
     return destination
 
@@ -384,6 +431,81 @@ def _finalize(
     run_command(command, cwd=workdir, timeout=600)
 
 
+MIN_SCENE_SECONDS = 0.85
+MAX_WORDS_PER_SECOND = 8.0
+MAX_CHARS_PER_SECOND = 48.0
+
+
+def validate_word_timings(words: list[dict], total: float) -> list[str]:
+    """Deterministic pre-render check for collapsed/overlapping word timings."""
+    issues: list[str] = []
+    if not words:
+        return issues
+    limit = max(0.1, float(total or 0.1))
+    prev_end = 0.0
+    for index, item in enumerate(words, start=1):
+        if not isinstance(item, dict):
+            issues.append(f"word {index} is not an object")
+            continue
+        try:
+            start = float(item.get("start") or 0.0)
+            end = float(item.get("end") or 0.0)
+        except (TypeError, ValueError):
+            issues.append(f"word {index} has unreadable timestamps")
+            continue
+        if start < -0.05 or end <= start:
+            issues.append(f"word {index} has non-positive duration ({start:.3f}-{end:.3f})")
+            continue
+        if end > limit + 0.1:
+            issues.append(f"word {index} ends past audio ({end:.3f} > {limit:.3f})")
+        if start < prev_end - 0.05:
+            issues.append(f"word {index} overlaps previous word ({start:.3f} < {prev_end:.3f})")
+        prev_end = max(prev_end, end)
+    span = max(0.1, prev_end - max(0.0, float(words[0].get("start") or 0.0)))
+    density = len(words) / span
+    if density > 12.0:
+        issues.append(f"word density {density:.1f}/s is implausible (collapsed timestamps)")
+    return issues
+
+
+def validate_scene_boundaries(
+    boundaries: list[float],
+    words: list[dict] | None = None,
+    *,
+    duration: float = 0.0,
+) -> list[str]:
+    """Enforce minimum scene duration, monotonicity and sane word/char density."""
+    issues: list[str] = []
+    if len(boundaries) != SCENES + 1:
+        issues.append(f"expected {SCENES + 1} scene boundaries, got {len(boundaries)}")
+        return issues
+    if any(b <= a for a, b in zip(boundaries, boundaries[1:])):
+        issues.append("scene timestamps are not strictly increasing")
+        return issues
+    for scene, (start, end) in enumerate(zip(boundaries, boundaries[1:]), start=1):
+        span = end - start
+        if span < MIN_SCENE_SECONDS:
+            issues.append(f"scene {scene} duration {span:.3f}s below {MIN_SCENE_SECONDS}s")
+        if not words:
+            continue
+        scene_words = [
+            w for w in words
+            if isinstance(w, dict) and float(w.get("start") or 0.0) >= start - 0.05
+            and float(w.get("start") or 0.0) < end
+        ]
+        if not scene_words:
+            continue
+        wps = len(scene_words) / span
+        cps = sum(len(str(w.get("word") or "")) for w in scene_words) / span
+        if wps > MAX_WORDS_PER_SECOND or cps > MAX_CHARS_PER_SECOND:
+            issues.append(
+                f"scene {scene} density too high ({wps:.1f} words/s, {cps:.1f} chars/s)"
+            )
+    if duration > 0 and abs(boundaries[-1] - duration) > 0.05:
+        issues.append(f"final scene boundary {boundaries[-1]:.3f}s mismatches audio {duration:.3f}s")
+    return issues
+
+
 def render_v2_video(
     shots: list[dict],
     images: list[Path],
@@ -395,6 +517,7 @@ def render_v2_video(
     captions_path: Path | None = None,
     vo_path: Path | None = None,
     hook_headline: str = "",
+    number_overlay: str = "",
 ) -> dict[str, Any]:
     """Render up to six scenes into twelve beats and a captioned final video.
 
@@ -408,17 +531,31 @@ def render_v2_video(
         raise RuntimeError("V2 render needs a readable mixed audio track")
     if len(shots) != SCENES or len(images) != SCENES or not all(Path(p).is_file() for p in images):
         raise RuntimeError("V2 requires six approved shots and six generated images")
+    word_issues = validate_word_timings(words, duration)
+    if word_issues:
+        raise RuntimeError("V2 word timing validation failed: " + "; ".join(word_issues[:8]))
     scene_count = SCENES
     boundaries = [0.0]
     word_offset = 0
     for shot in shots[:-1]:
         word_offset += len(str(shot.get("text") or "").split())
-        boundaries.append(float(words[word_offset]["start"]) if 0 < word_offset < len(words)
-                          else len(boundaries) * duration / SCENES)
+        index = len(boundaries)
+        proportional = index * duration / SCENES
+        candidate = float(words[word_offset]["start"]) if 0 < word_offset < len(words) else proportional
+        low = boundaries[-1] + MIN_SCENE_SECONDS
+        high = duration - (SCENES - index) * MIN_SCENE_SECONDS
+        if high < low or not (low <= candidate <= high):
+            log.warning(
+                "V2 scene boundary %s clamped/adjusted from %.3f to proportional %.3f",
+                index + 1, candidate, proportional,
+            )
+            candidate = proportional
+        boundaries.append(max(low, min(candidate, high)))
     # Final boundary must cover full audio (padded VO) so narration never gets cut.
     boundaries.append(duration)
-    if any(b <= a for a, b in zip(boundaries, boundaries[1:])):
-        raise RuntimeError("Scene word timings are not monotonic")
+    scene_issues = validate_scene_boundaries(boundaries, words, duration=duration)
+    if scene_issues:
+        raise RuntimeError("V2 scene timing validation failed: " + "; ".join(scene_issues[:8]))
 
     workspace = workdir or Path(tempfile.mkdtemp(prefix="klipr_v2_render_"))
     owns_workspace = workdir is None
@@ -432,8 +569,12 @@ def render_v2_video(
             if Path(captions_path).resolve() != captions.resolve():
                 shutil.copyfile(captions_path, captions)
             _append_hook_badge(captions, hook_headline)
+            _append_number_overlay(captions, number_overlay)
         else:
-            build_ass(words, captions, config, hook_headline=hook_headline)
+            build_ass(
+                words, captions, config,
+                hook_headline=hook_headline, number_overlay=number_overlay,
+            )
         checkpoints.append(checkpoint("captions_ready"))
         durations = beat_durations(boundaries)
 
@@ -523,4 +664,4 @@ def render_v2_video(
             shutil.rmtree(workspace, ignore_errors=True)
 
 
-__all__ = ["build_ass", "render_v2_video"]
+__all__ = ["build_ass", "render_v2_video", "validate_word_timings", "validate_scene_boundaries"]

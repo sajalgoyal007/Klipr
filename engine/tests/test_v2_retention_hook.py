@@ -58,23 +58,24 @@ def _package(**overrides):
 class RetentionHookTests(unittest.TestCase):
     def test_writer_19_to_24_second_constraint_and_binary_hook(self):
         self.assertEqual((llm.V2_TARGET_DURATION_MIN, llm.V2_TARGET_DURATION_MAX), (19, 24))
-        self.assertEqual((llm.V2_TARGET_WORD_MIN, llm.V2_TARGET_WORD_MAX), (48, 62))
-        self.assertEqual((llm.V2_HARD_WORD_MIN, llm.V2_HARD_WORD_MAX), (46, 66))
+        self.assertEqual((llm.V2_TARGET_WORD_MIN, llm.V2_TARGET_WORD_MAX), (48, 60))
+        self.assertEqual((llm.V2_HARD_WORD_MIN, llm.V2_HARD_WORD_MAX), (46, 62))
         self.assertEqual((llm.V2_HOOK_LINE_MIN_WORDS, llm.V2_HOOK_LINE_MAX_WORDS), (7, 11))
         self.assertIn("19–24 seconds", llm.V2_WRITER_SYSTEM_PROMPT)
-        self.assertIn("48–62", llm.V2_WRITER_SYSTEM_PROMPT)
+        self.assertIn("48–60", llm.V2_WRITER_SYSTEM_PROMPT)
         self.assertIn("7–11 punchy", llm.V2_WRITER_SYSTEM_PROMPT)
         self.assertIn("zero location preamble", llm.V2_WRITER_SYSTEM_PROMPT)
         self.assertIn("hook_headline", llm.V2_WRITER_SYSTEM_PROMPT)
+        self.assertIn("FRAME 0 CORE ANOMALY BIAS", llm.V2_WRITER_SYSTEM_PROMPT)
         self.assertIn("19–24s", llm._v2_writer_prompt({"title": "Test"}, _FACT_PACKET, "documented", None, None))
-        self.assertIn("48–62", llm._V2_WORD_REPAIR_SYSTEM_PROMPT)
-        self.assertIn("~55", llm._V2_WORD_REPAIR_SYSTEM_PROMPT)
+        self.assertIn("48–60", llm._V2_WORD_REPAIR_SYSTEM_PROMPT)
+        self.assertIn("~54", llm._V2_WORD_REPAIR_SYSTEM_PROMPT)
         self.assertEqual(llm.v2_hard_failures(_package(), _FACT_PACKET), [])
 
         long_pkg = _package(script=" ".join(_SCENE_TEXTS + ["सैटेलाइट का टेस्ट"] * 6))
         failures = " | ".join(llm.v2_hard_failures(long_pkg, _FACT_PACKET))
         self.assertIn("spoken Devanagari word count", failures)
-        self.assertIn("46-66", failures)
+        self.assertIn("46-62", failures)
 
     def test_hook_headline_grounding_and_length_sanitization(self):
         # Grounded 3-5 word badge survives verbatim (with clean punctuation).
@@ -194,7 +195,7 @@ class RetentionHookTests(unittest.TestCase):
         self.assertLess(peak, 0.65)
         self.assertLess(abs(samples[-1]), 0.02)
 
-    def test_leading_silence_trim_preserves_trailing_pad_and_hook_hit(self):
+    def test_leading_silence_trim_tight_tail_and_hook_hit(self):
         if not shutil.which(CFG.ffmpeg_bin) or not shutil.which(CFG.ffprobe_bin):
             self.skipTest("FFmpeg and ffprobe required")
         with tempfile.TemporaryDirectory() as td:
@@ -202,7 +203,7 @@ class RetentionHookTests(unittest.TestCase):
             vo = td / "raw.wav"
             rate = 24000
             samples = array("h")
-            for seconds, amplitude in ((.8, 0), (1, 9000), (.8, 0), (1, 9000), (.2, 100), (1.2, 0)):
+            for seconds, amplitude in ((.8, 0), (1, 9000), (.8, 0), (1, 9000), (.2, 300), (1.2, 0)):
                 samples.extend(
                     int(amplitude * math.sin(2 * math.pi * 220 * i / rate))
                     for i in range(round(seconds * rate))
@@ -216,15 +217,16 @@ class RetentionHookTests(unittest.TestCase):
                      {"start": 2.6, "end": 3.8, "word": "two"}]
             out = v2_audio.build_audio_mix(vo, words, [], td / "mix", CFG)
             padded = td / "mix" / "vo.wav"
-            self.assertAlmostEqual(probe_duration(padded, CFG), 3.50, delta=.03)
+            expected = 0.05 + 3.0 + v2_audio.TRAILING_PAD_SECONDS
+            self.assertAlmostEqual(probe_duration(padded, CFG), expected, delta=.03)
             self.assertAlmostEqual(words[0]["start"], .05, delta=.01)
-            self.assertAlmostEqual(probe_duration(out, CFG), 3.50, delta=.03)
+            self.assertAlmostEqual(probe_duration(out, CFG), expected, delta=.03)
             with wave.open(str(padded), "rb") as wf:
                 data = array("h", wf.readframes(wf.getnframes()))
             self.assertEqual(max(abs(x) for x in data[:round(.04 * rate)]), 0)
             self.assertGreater(max(abs(x) for x in data[round(.05 * rate):round(.15 * rate)]), 5000)
-            self.assertEqual(max(abs(x) for x in data[-round(.45 * rate):]), 0)
-            self.assertGreater(max(abs(x) for x in data[round(2.95 * rate):round(3.05 * rate)]), 50)
+            self.assertEqual(max(abs(x) for x in data[-round(v2_audio.TRAILING_PAD_SECONDS * rate):]), 0)
+            self.assertGreater(max(abs(x) for x in data[round(2.85 * rate):round(2.95 * rate)]), 50)
 
             with wave.open(str(out), "rb") as wf:
                 mixed = array("h", wf.readframes(wf.getnframes()))

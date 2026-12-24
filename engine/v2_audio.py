@@ -15,6 +15,8 @@ import logging
 import math
 import re
 import shutil
+import statistics
+import subprocess
 import time
 import unicodedata
 import wave
@@ -330,6 +332,96 @@ def _edge_fallback(script: str, destination: Path, config: Config) -> dict[str, 
     }
 
 
+# Shorts #51-#59 stayed around 222-279 Hz fundamental and -14.85 to -16.21
+# LUFS-I; Short #60 drifted to ~134 Hz / -19.3 dBFS RMS on a voice fallback.
+_VOICE_F0_MIN_HZ = 200.0
+_VOICE_F0_MAX_HZ = 310.0
+_VOICE_RMS_MIN_DBFS = -19.0
+_VOICE_RMS_MAX_DBFS = -10.0
+
+
+def _voice_acoustics(path: Path, config: Config) -> dict[str, float | None]:
+    """Measure decoded voice RMS (dBFS) and median fundamental frequency (Hz)."""
+    try:
+        proc = subprocess.run(
+            [config.ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-i", str(path),
+             "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90,
+        )
+    except Exception as exc:
+        log.warning("V2 voice acoustics probe failed: %s", exc)
+        return {"rms_dbfs": None, "f0_hz": None}
+    if proc.returncode != 0 or len(proc.stdout) < 8000:
+        return {"rms_dbfs": None, "f0_hz": None}
+    pcm = array("h")
+    pcm.frombytes(proc.stdout[: (len(proc.stdout) // 2) * 2])
+    mean_sq = sum(x * x for x in pcm) / len(pcm)
+    rms_dbfs = 20.0 * math.log10(max(1e-6, math.sqrt(mean_sq) / 32768.0))
+    rate = 8000
+    frame = int(0.04 * rate)
+    step = max(frame, len(pcm) // 12)
+    f0_values: list[float] = []
+    for start in range(0, max(0, len(pcm) - frame), step):
+        seg = pcm[start : start + frame]
+        avg = sum(seg) / len(seg)
+        centered = [float(x - avg) for x in seg]
+        if sum(x * x for x in centered) / len(centered) < 400.0 ** 2:
+            continue
+        best_lag, best_corr = 0, 0.0
+        for lag in range(int(rate / _VOICE_F0_MAX_HZ), int(rate / 90.0) + 1):
+            denom = sum(x * x for x in centered[: len(centered) - lag]) or 1.0
+            corr = sum(
+                centered[i] * centered[i + lag] for i in range(len(centered) - lag)
+            ) / denom
+            if corr > best_corr:
+                best_corr, best_lag = corr, lag
+        if best_lag and best_corr > 0.45:
+            f0_values.append(rate / best_lag)
+    f0_hz = statistics.median(f0_values) if f0_values else None
+    return {"rms_dbfs": round(rms_dbfs, 2), "f0_hz": round(f0_hz, 1) if f0_hz else None}
+
+
+def _log_voice_runtime(
+    result: dict[str, Any], config: Config, *, stats: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Log exact runtime voice params and warn on fallback / acoustic drift."""
+    acoustics = _voice_acoustics(Path(result["path"]), config)
+    engine = str(result.get("engine") or "")
+    model = str(result.get("model") or "")
+    voice = str(result.get("voice") or model)
+    params = (
+        f"style={VOICE_STYLE!r}"
+        if engine == "gemini"
+        else f"voice={EDGE_VOICE} rate={EDGE_RATE} pitch={EDGE_PITCH}"
+    )
+    log.info(
+        "V2 voice runtime: engine=%s model=%s voice=%s params=%s "
+        "rms_dbfs=%s f0_hz=%s cache_hit=%s tts_requests=%s boundaries=%s",
+        engine, model, voice, params, acoustics["rms_dbfs"], acoustics["f0_hz"],
+        result.get("cache_hit"), result.get("tts_requests"), len(result.get("boundaries") or []),
+    )
+    warnings: list[str] = []
+    if engine == "edge-tts":
+        warnings.append("tts_fallback:edge-tts")
+        log.warning(
+            "V2 voice fallback guard: edge-tts %s (%s) used — pitch/loudness "
+            "may drift from approved Gemini narration", voice, params,
+        )
+    f0 = acoustics["f0_hz"]
+    rms = acoustics["rms_dbfs"]
+    if f0 is not None and not (_VOICE_F0_MIN_HZ <= f0 <= _VOICE_F0_MAX_HZ):
+        warnings.append(f"voice_pitch_out_of_bounds:{f0}Hz")
+    if rms is not None and not (_VOICE_RMS_MIN_DBFS <= rms <= _VOICE_RMS_MAX_DBFS):
+        warnings.append(f"voice_loudness_out_of_bounds:{rms}dBFS")
+    if warnings:
+        log.warning("V2 voice drift guard: %s", "; ".join(warnings))
+    result["voice_warnings"] = warnings
+    result["voice_acoustics"] = acoustics
+    if stats is not None:
+        stats.update({"voice_warnings": list(warnings), "voice_acoustics": dict(acoustics)})
+    return result
+
+
 def synthesize_v2_voice(
     script: str,
     destination: Path,
@@ -378,7 +470,7 @@ def synthesize_v2_voice(
             }
             if stats is not None:
                 stats.update({"tts_requests": 0, "cache_hit": True, "tts_engine": "gemini", "tts_model": model})
-            return result
+            return _log_voice_runtime(result, config, stats=stats)
 
     edge_key = narration_hash("edge-tts", EDGE_VOICE, script)
     edge_hit = cache.get_voice(edge_key)
@@ -394,7 +486,7 @@ def synthesize_v2_voice(
         }
         if stats is not None:
             stats.update({"tts_requests": 0, "cache_hit": True, "tts_engine": "edge-tts", "tts_model": EDGE_VOICE})
-        return result
+        return _log_voice_runtime(result, config, stats=stats)
 
     if key:
         timeout = max(45, int(getattr(config, "llm_timeout", 90) or 90))
@@ -447,7 +539,7 @@ def synthesize_v2_voice(
                 }
                 if stats is not None:
                     stats.update({"tts_requests": tts_requests, "cache_hit": False, "tts_engine": "gemini", "tts_model": model})
-                return result
+                return _log_voice_runtime(result, config, stats=stats)
     else:
         errors.append("GEMINI_API_KEY is not configured")
 
@@ -466,7 +558,7 @@ def synthesize_v2_voice(
     result["narration_segments"] = 1
     if stats is not None:
         stats.update({"tts_requests": tts_requests, "cache_hit": False, "tts_engine": "edge-tts", "tts_model": EDGE_VOICE})
-    return result
+    return _log_voice_runtime(result, config, stats=stats)
 
 
 def _norm_word(value: Any) -> str:
@@ -614,6 +706,7 @@ def _groq_words(audio_path: Path, config: Config) -> tuple[list[dict], str, str]
 
 
 def _clamp_word_timings(words: list[dict], total: float) -> list[dict]:
+    """Enforce monotonic, non-overlapping, positive-length word timings."""
     limit = max(0.1, float(total or 0.1))
     result: list[dict] = []
     prev = 0.0
@@ -621,7 +714,7 @@ def _clamp_word_timings(words: list[dict], total: float) -> list[dict]:
         token = str(item.get("word") or "").strip()
         if not token:
             continue
-        start = min(max(float(item.get("start") or 0.0), 0.0, prev), limit)
+        start = min(max(float(item.get("start") or 0.0), 0.0, prev), max(0.0, limit - 0.02))
         end = float(item.get("end") or (start + 0.08))
         end = min(max(end, start + 0.02), limit)
         if end <= start:
@@ -633,6 +726,45 @@ def _clamp_word_timings(words: list[dict], total: float) -> list[dict]:
     return result
 
 
+def _repair_collapsed_timings(
+    words: list[dict], total: float, raw: list[dict] | None = None,
+) -> list[dict]:
+    """Redistribute collapsed/overlapping ASR timings proportionally when degenerate.
+
+    Whisper occasionally returns many zero-length or overlapping word spans.
+    `_project_words` / `_clamp_word_timings` then serialize those into a dense
+    pile-up; detecting density as well as raw collapse lets us recover a real
+    speech span from the ASR source (or the full audio) before rendering.
+    """
+    if not words or total <= 0:
+        return words
+    collapsed = sum(1 for w in words if float(w.get("end") or 0) - float(w.get("start") or 0) < 0.02)
+    overlaps = sum(
+        1 for a, b in zip(words, words[1:])
+        if float(b.get("start") or 0) < float(a.get("end") or 0) - 0.03
+    )
+    starts = [float(w.get("start") or 0.0) for w in words]
+    ends = [float(w.get("end") or 0.0) for w in words]
+    span = max(ends) - min(starts) if starts and ends else 0.0
+    density = len(words) / max(0.1, span)
+    piled_up = len(words) >= 8 and density > 12.0 and span < float(total) * 0.7
+    if max(collapsed, overlaps) < max(2, len(words) // 4) and not piled_up:
+        return words
+    span_start, span_end = _speech_span(raw or [], float(total))
+    if raw and (span_end - span_start) >= 0.5 and len(raw) / (span_end - span_start) <= 12.0:
+        pass
+    else:
+        span_start, span_end = 0.0, float(total)
+    tokens = [str(w.get("word") or "") for w in words]
+    repaired = _proportional_words(tokens, span_start, span_end, float(total))
+    log.warning(
+        "V2 alignment repaired collapsed timings: collapsed=%s overlaps=%s density=%.1f/s "
+        "words=%s span=%.3f-%.3f",
+        collapsed, overlaps, density, len(words), span_start, span_end,
+    )
+    return repaired
+
+
 def _proportional_words(tokens: list[str], start: float, end: float, total: float) -> list[dict]:
     start = max(0.0, min(float(start), max(0.0, float(total))))
     end = max(start + 0.1, min(float(end), max(start + 0.1, float(total))))
@@ -641,8 +773,8 @@ def _proportional_words(tokens: list[str], start: float, end: float, total: floa
     cursor = start
     words: list[dict] = []
     denom = float(sum(weights) or len(tokens) or 1)
-    for token, weight in zip(tokens, weights):
-        nxt = end if token == tokens[-1] else min(end, cursor + span * (weight / denom))
+    for index, (token, weight) in enumerate(zip(tokens, weights)):
+        nxt = end if index == len(tokens) - 1 else min(end, cursor + span * (weight / denom))
         words.append({"word": token, "start": round(cursor, 3), "end": round(max(cursor + 0.02, nxt), 3)})
         cursor = max(cursor + 0.02, nxt)
     return _clamp_word_timings(words, total)
@@ -752,7 +884,10 @@ def align_words_v2_detailed(
     if whisper_words:
         words = _project_words(tokens, whisper_words, total_duration=vo_duration, min_ratio=0.25)
         if words and _has_real_timings(words):
-            words = _clamp_word_timings(words, vo_duration or words[-1]["end"])
+            words = _clamp_word_timings(
+                _repair_collapsed_timings(words, vo_duration or words[-1]["end"], raw=whisper_words),
+                vo_duration or words[-1]["end"],
+            )
             log.info("V2 alignment mode=groq_words_aligned words=%s", len(words))
             return words, "groq_words_aligned"
 
@@ -768,7 +903,10 @@ def align_words_v2_detailed(
     if edge_words:
         projected = _project_words(tokens, edge_words, total_duration=vo_duration, min_ratio=0.25)
         if projected and _has_real_timings(projected):
-            projected = _clamp_word_timings(projected, vo_duration or projected[-1]["end"])
+            projected = _clamp_word_timings(
+                _repair_collapsed_timings(projected, vo_duration or projected[-1]["end"], raw=edge_words),
+                vo_duration or projected[-1]["end"],
+            )
             log.warning("V2 alignment mode=edge_words (Groq unavailable/low-match: %s)", whisper_error or whisper_mode)
             return projected, "edge_words"
         if _has_real_timings(edge_words):
@@ -932,14 +1070,18 @@ def _write_stems(
     return music_path, fx_path
 
 
+TRAILING_PAD_SECONDS = 0.06
+
+
 def _prepare_padded_voice(
     vo_path: Path, workdir: Path, config: Config, words: list[dict] | None = None,
 ) -> tuple[Path, float]:
-    """Trim leading silence (>60ms), hit voice at 0.05s, retain 0.45s trailing pad.
+    """Trim leading silence (>60ms), hit voice at 0.05s, tight-trim the tail.
 
     Zero-silence cold open: long leading TTS dead air is removed so speech lands
     50ms after t=0.0s. Only the two ends are trimmed (never internal pauses),
-    and 0.45s clean trailing silence protects the final syllable from clipping.
+    and a 60ms clean tail prevents the final syllable from clipping without
+    leaving the old ~450ms dead-air loop gap.
     """
     workdir.mkdir(parents=True, exist_ok=True)
     padded = workdir / "vo.wav"
@@ -948,6 +1090,7 @@ def _prepare_padded_voice(
     # Drop leading dead air (any silence >60ms at -60dB) and reinsert a clean
     # 50ms pre-roll so the first syllable always hits at exactly 0.05s.
     trim_start = "silenceremove=start_periods=1:start_duration=0:start_threshold=-60dB:start_silence=0"
+    trim_tail = "silenceremove=start_periods=1:start_duration=0:start_threshold=-45dB:start_silence=0"
     run_command([
         config.ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
         "-i", str(vo_path), "-af", f"{trim_start},adelay=50:all=1",
@@ -962,8 +1105,8 @@ def _prepare_padded_voice(
         (
             # Trim ONLY the two ends: a positive end-period setting would end
             # audio at the first internal silence and cut narration mid-clip.
-            # Reverse, trim the new start (old tail), reverse back, then pad.
-            f"areverse,{trim_start},areverse,apad=pad_dur=0.45"
+            # Reverse, tight-trim the old tail (-45dB), reverse back, then pad.
+            f"areverse,{trim_tail},areverse,apad=pad_dur={TRAILING_PAD_SECONDS:.3f}"
         ),
         "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le",
         str(padded),
@@ -982,8 +1125,8 @@ def _prepare_padded_voice(
     leading.unlink(missing_ok=True)
     log.info(
         "V2 VO ffprobe: raw_duration=%.6f vo_duration=%.6f leading_removed=%.6f "
-        "voice_offset=0.05 trailing_pad=0.45",
-        raw_duration, dur, leading_removed,
+        "voice_offset=0.05 trailing_pad=%.3f",
+        raw_duration, dur, leading_removed, TRAILING_PAD_SECONDS,
     )
     return padded, dur
 

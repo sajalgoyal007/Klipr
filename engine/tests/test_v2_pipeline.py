@@ -112,14 +112,14 @@ class V2Tests(unittest.TestCase):
             self.assertIn("ALLOWED QUANTITIES", seen["prompt"])
             self.assertIn("19", seen["prompt"])
             self.assertIn("1981", seen["prompt"])
-            self.assertIn("48-62", seen["prompt"])
+            self.assertIn("48-60", seen["prompt"])
             self.assertIn("Do NOT introduce any new number", seen["prompt"])
             self.assertEqual(len(fixed["scenes"]), 6)
             seen.clear()
             fixed2 = llm._v2_repair_word_count(pkg, cfg, "too long", packet)
             self.assertIn("ALLOWED QUANTITIES", seen["prompt"])
             self.assertIn("19", seen["prompt"])
-            self.assertIn("48 and 62", seen["prompt"])
+            self.assertIn("48 and 60", seen["prompt"])
             self.assertIn("Do NOT introduce any new number", seen["prompt"])
             self.assertEqual(len(fixed2["scenes"]), 6)
 
@@ -543,7 +543,7 @@ class V2Tests(unittest.TestCase):
             samples = array("h")
             # Real signal: leading silence, speech, internal breath/pause,
             # quiet final syllable, trailing silence. Do not mock the duration.
-            for seconds, amplitude in ((.8, 0), (1, 9000), (.8, 0), (1, 9000), (.2, 100), (1.2, 0)):
+            for seconds, amplitude in ((.8, 0), (1, 9000), (.8, 0), (1, 9000), (.2, 300), (1.2, 0)):
                 samples.extend(int(amplitude * math.sin(2 * math.pi * 220 * i / rate))
                                for i in range(round(seconds * rate)))
             with wave.open(str(vo), "wb") as wf:
@@ -556,14 +556,14 @@ class V2Tests(unittest.TestCase):
             out = build_audio_mix(vo, words, [], td / "mix", CFG)
             padded = td / "mix" / "vo.wav"
             dur = probe_duration(padded, CFG)
-            self.assertGreaterEqual(dur, 3.0 + .45)  # speech span includes internal pause
-            self.assertAlmostEqual(dur, 3.50, delta=.03)
+            self.assertGreaterEqual(dur, 2.85)  # speech span includes internal pause
+            self.assertAlmostEqual(dur, 0.05 + 3.0 + v2_audio.TRAILING_PAD_SECONDS, delta=.03)
             self.assertAlmostEqual(words[0]["start"], .05, delta=.01)
             self.assertAlmostEqual(probe_duration(out, CFG), dur, delta=.002)
             with wave.open(str(padded), "rb") as wf:
                 data = array("h", wf.readframes(wf.getnframes()))
-            self.assertEqual(max(abs(x) for x in data[-round(.45 * rate):]), 0)
-            self.assertGreater(max(abs(x) for x in data[round(2.95 * rate):round(3.05 * rate)]), 50)
+            self.assertEqual(max(abs(x) for x in data[-round(v2_audio.TRAILING_PAD_SECONDS * rate):]), 0)
+            self.assertGreater(max(abs(x) for x in data[round(2.85 * rate):round(2.95 * rate)]), 50)
             self.assertGreater(max(abs(x) for x in data[round(.05 * rate):round(.15 * rate)]), 5000)
             self.assertEqual(max(abs(x) for x in data[:round(.04 * rate)]), 0)
 
@@ -576,7 +576,8 @@ class V2Tests(unittest.TestCase):
         self.assertIn('start_threshold=-60dB', src)
         self.assertIn('start_silence=0', src)
         self.assertIn('adelay=50:all=1', src)
-        self.assertIn('apad=pad_dur=0.45', src)
+        self.assertIn('apad=pad_dur={TRAILING_PAD_SECONDS:.3f}', src)
+        self.assertLessEqual(v2_audio.TRAILING_PAD_SECONDS, 0.1)
 
     def test_v2_renderer_finalize_no_shortest_and_extends_video(self):
         import shutil

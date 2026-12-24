@@ -343,6 +343,9 @@ def _v2_metadata(
         "source_urls": list(dict.fromkeys([str(url) for url in source_urls])),
         "tts_engine": voice.get("engine"),
         "tts_model": voice.get("model"),
+        "voice_warnings": [str(x) for x in (voice.get("voice_warnings") or []) if str(x).strip()],
+        "voice_acoustics": voice.get("voice_acoustics") or {},
+        "number_math_overlay": str(package.get("number_math_overlay") or ""),
         "alignment_mode": str(alignment_mode or ""),
         "image_engine": visuals_summary,
         "clip_count": int(render_stats.get("clips") or 0),
@@ -761,6 +764,7 @@ class Producer:
             workdir=renderdir,
             vo_path=workdir / "audio" / "vo.wav",
             hook_headline=str(package.get("hook_headline") or ""),
+            number_overlay=str(package.get("number_math_overlay") or ""),
         )
         checkpoint("render_pipeline_done", idea_id=idea_id, duration=reel.get("duration"), size_bytes=reel.get("size"))
 
@@ -918,6 +922,20 @@ class Producer:
             self.db.skip_idea(idea_id, "Duplicate topic")
             log.info("Idea %s duplicates a Brain memory — skipping", idea_id)
             return None
+
+        # Pre-generation dedup: reject a normalized canonical_topic +
+        # central_claim + payoff collision BEFORE any LLM/TTS/FLUX call.
+        try:
+            collision = self.db.is_posted_topic(idea, exclude_idea_id=idea_id)
+            if isinstance(collision, dict) and collision:
+                self.db.skip_idea(idea_id, "Duplicate posted story")
+                log.info(
+                    "Idea %s duplicates posted story %s — skipping before generation",
+                    idea_id, collision.get("id") or collision.get("title"),
+                )
+                return None
+        except Exception as exc:
+            log.warning("Pre-generation dedup check failed for idea %s: %s", idea_id, exc)
 
         job_id = os.getenv("KLIPR_JOB_ID") or uuid.uuid4().hex
         if not self.db.claim_idea(idea_id, job_id):
