@@ -227,6 +227,7 @@ class RetentionAuditDryRunTests(unittest.TestCase):
             db_mock = Mock()
             db_mock.get_settings.return_value = {
                 "auto_publish": True,
+                "v2_auto_publish": True,
                 "mode": "autopilot",
                 "youtube_connected": True,
                 "youtube_tokens": {},

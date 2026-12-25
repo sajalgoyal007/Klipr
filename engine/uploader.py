@@ -193,9 +193,12 @@ def publish_draft(db: Database, draft: dict[str, Any], *, allow_v2: bool = False
     if not allow_v2 and (_is_v2_draft(draft) or _is_review_only(draft)):
         return {"published": False, "reason": "V2 visual review required"}
     settings = db.get_settings()
-    # auto_publish can be controlled by DB setting or env.
-    auto_publish = settings.get("auto_publish", CFG.autopilot_auto_publish) is True
-    if not auto_publish or settings.get("mode") != "autopilot":
+    # V2 auto-publish is decoupled from legacy auto_publish, but still requires
+    # explicit v2_auto_publish + autopilot mode. Legacy non-V2 publish remains
+    # frozen unless auto_publish is enabled.
+    legacy_auto_publish = settings.get("auto_publish", CFG.autopilot_auto_publish) is True
+    v2_auto_publish = allow_v2 and settings.get("v2_auto_publish") is True
+    if settings.get("mode") != "autopilot" or not (v2_auto_publish or ((not allow_v2) and legacy_auto_publish)):
         return {"published": False, "reason": "auto_publish disabled"}
     if not settings.get("youtube_connected"):
         return {"published": False, "reason": "youtube not connected"}

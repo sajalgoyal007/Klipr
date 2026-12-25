@@ -1040,7 +1040,7 @@ class V2Tests(unittest.TestCase):
 
         db = Mock()
         db.get_settings.return_value = {
-            "auto_publish": True, "mode": "autopilot", "youtube_connected": True,
+            "auto_publish": True, "v2_auto_publish": True, "mode": "autopilot", "youtube_connected": True,
         }
         db.client.table.return_value.update.return_value.eq.return_value.is_.return_value.is_.return_value.in_.return_value.execute.return_value.data = [draft]
         init = Mock(ok=True, headers={"location": "https://upload.example/session"})

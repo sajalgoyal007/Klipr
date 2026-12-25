@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from api_server import StudioService, _v2_publish_eligibility
 from producer import v2_auto_publish_ready, v2_duration_verified, v2_hard_qa_verified
-from uploader import build_upload_metadata
+from uploader import build_upload_metadata, publish_draft
 from youtube_metadata import (
     MAX_BACKEND_TAG_CHARS,
     MAX_BACKEND_TAG_TOTAL,
@@ -242,6 +242,119 @@ class YouTubeMetadataTests(unittest.TestCase):
         self.assertEqual(payload["snippet"]["description"], build_youtube_metadata(draft)["description"])
         self.assertEqual(payload["snippet"]["tags"], build_youtube_metadata(draft)["tags"])
         self.assertNotIn("#", payload["snippet"]["title"])
+
+
+class V2PublishGateDecouplingTests(unittest.TestCase):
+    def _service_db(self, draft, *, v2_auto_publish, auto_publish):
+        idea = {"id": draft["idea_id"], "status": "queued", "title": "Lothal and the Ancient Dockyard Debate"}
+        db = Mock()
+        db.get_idea.return_value = idea
+        db.count_drafts_today.return_value = 0
+        db.daily_limit.return_value = 3
+        db.is_posted_topic.return_value = None
+        db.get_settings.return_value = {
+            "mode": "autopilot",
+            "auto_publish": auto_publish,
+            "v2_auto_publish": v2_auto_publish,
+        }
+        return db, idea
+
+    def test_v2_draft_publishes_when_v2_enabled_even_if_legacy_auto_publish_false(self):
+        draft = _draft(91)
+        db, _idea = self._service_db(draft, v2_auto_publish=True, auto_publish=False)
+        with patch("db.Database", return_value=db), \
+             patch("producer.Producer") as producer, \
+             patch("uploader.publish_draft", return_value={"published": True, "video_id": "yt123"}) as publish:
+            producer.return_value.run.return_value = draft
+            result = StudioService().produce(723)
+        publish.assert_called_once_with(db, draft, allow_v2=True)
+        self.assertTrue(result["publish"]["published"])
+
+        # uploader-level gate must also allow V2 when allow_v2=True and v2_auto_publish=True.
+        db2 = Mock()
+        db2.get_settings.return_value = {
+            "mode": "autopilot",
+            "auto_publish": False,
+            "v2_auto_publish": True,
+            "youtube_connected": True,
+        }
+        with patch("uploader._global_publish_lock") as lock, \
+             patch("uploader._publish_draft_locked", return_value={"published": True, "video_id": "yt999"}) as locked:
+            lock.return_value.__enter__ = Mock(return_value=None)
+            lock.return_value.__exit__ = Mock(return_value=False)
+            out = publish_draft(db2, draft, allow_v2=True)
+        self.assertTrue(out["published"])
+        locked.assert_called_once()
+
+    def test_v2_draft_blocked_when_v2_auto_publish_false_even_if_legacy_auto_publish_true(self):
+        draft = _draft(91)
+        db, _idea = self._service_db(draft, v2_auto_publish=False, auto_publish=True)
+        with patch("db.Database", return_value=db), \
+             patch("producer.Producer") as producer, \
+             patch("uploader.publish_draft") as publish:
+            producer.return_value.run.return_value = draft
+            result = StudioService().produce(723)
+        publish.assert_not_called()
+        self.assertEqual(result["publish"]["reason"], "v2_auto_publish=false (review mode)")
+
+        db2 = Mock()
+        db2.get_settings.return_value = {
+            "mode": "autopilot",
+            "auto_publish": True,
+            "v2_auto_publish": False,
+            "youtube_connected": True,
+        }
+        with patch("uploader._global_publish_lock") as lock, \
+             patch("uploader._publish_draft_locked") as locked:
+            out = publish_draft(db2, draft, allow_v2=True)
+        self.assertFalse(out["published"])
+        self.assertEqual(out["reason"], "auto_publish disabled")
+        lock.assert_not_called()
+        locked.assert_not_called()
+
+    def test_legacy_non_v2_draft_blocked_when_auto_publish_false_even_if_v2_enabled(self):
+        legacy = {
+            "id": 59,
+            "idea_id": 724,
+            "status": "waiting_ok",
+            "video_mode": "slideshow",
+            "tags": [],
+            "metadata": {},
+            "title": "Legacy slideshow draft",
+        }
+        idea = {"id": 724, "status": "queued", "title": "Legacy topic"}
+        db = Mock()
+        db.get_idea.return_value = idea
+        db.count_drafts_today.return_value = 0
+        db.daily_limit.return_value = 3
+        db.is_posted_topic.return_value = None
+        db.get_settings.return_value = {
+            "mode": "autopilot",
+            "auto_publish": False,
+            "v2_auto_publish": True,
+        }
+        with patch("db.Database", return_value=db), \
+             patch("producer.Producer") as producer, \
+             patch("uploader.publish_draft") as publish:
+            producer.return_value.run.return_value = legacy
+            result = StudioService().produce(724)
+        publish.assert_not_called()
+        self.assertNotEqual(result.get("draft_status"), "posted")
+
+        db2 = Mock()
+        db2.get_settings.return_value = {
+            "mode": "autopilot",
+            "auto_publish": False,
+            "v2_auto_publish": True,
+            "youtube_connected": True,
+        }
+        with patch("uploader._global_publish_lock") as lock, \
+             patch("uploader._publish_draft_locked") as locked:
+            out = publish_draft(db2, legacy, allow_v2=False)
+        self.assertFalse(out["published"])
+        self.assertEqual(out["reason"], "auto_publish disabled")
+        lock.assert_not_called()
+        locked.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -227,11 +227,42 @@ def _story_identity_key(row: dict[str, Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
 
 
+_SOURCE_ID_NAMESPACE = {
+    "wikipedia", "youtube", "reddit", "rss", "news", "hindustan", "google", "web",
+    "fresh", "new", "v2",
+}
+
+
 def _normalize_topic_id(value: Any) -> str:
     """Collapse scout suffixes (`<bank_id>_fresh_<ts>`) to the base topic ID."""
     text = str(value or "").strip().lower()
     text = re.sub(r"_(?:fresh|new|v2)_\d+$", "", text)
     return re.sub(r"[^a-z0-9]+", "-", text).strip("-")
+
+
+def _source_id_concept_text(value: Any) -> str:
+    """Extract topic-bearing slug text from a source_video_id without namespace noise.
+
+    Keeps exact source_video_id matching separate (via _normalize_topic_id) while
+    preventing provider/date prefixes like ``wikipedia:wikipedia:1225:1968:`` from
+    polluting topic_concepts() and causing cross-topic false collisions.
+    """
+    raw = str(value or "").strip().lower()
+    if not raw:
+        return ""
+    tokens = re.findall(r"[a-z0-9]+|[\u0900-\u097f]+", raw)
+    kept: list[str] = []
+    for token in tokens:
+        if token in _SOURCE_ID_NAMESPACE:
+            continue
+        # Drop pure numeric namespace/date shards (e.g. 1225, 1968, 20241225).
+        if token.isdigit():
+            continue
+        if len(token) < 3:
+            continue
+        kept.append(token)
+    # If stripping removed everything (unlikely), fall back to normalized id.
+    return " ".join(kept) if kept else ""
 
 
 def _title_norm(value: Any) -> str:
@@ -298,7 +329,7 @@ def _fingerprint(row: dict[str, Any]) -> dict[str, Any]:
     packet = metadata.get("fact_packet") if isinstance(metadata.get("fact_packet"), dict) else {}
     parts = [
         row.get("title"),
-        row.get("source_video_id"),
+        _source_id_concept_text(row.get("source_video_id")),
         row.get("canonical_topic"),
         row.get("central_claim"),
         row.get("payoff"),

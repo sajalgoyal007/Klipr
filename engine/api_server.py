@@ -247,7 +247,12 @@ class StudioService:
         try:
             settings = db.get_settings()
             from config import CFG
-            auto_publish = settings.get("mode") == "autopilot" and settings.get("auto_publish", CFG.autopilot_auto_publish) is True
+            legacy_auto_publish = settings.get("auto_publish", CFG.autopilot_auto_publish) is True
+            v2_auto_publish = settings.get("v2_auto_publish") is True
+            auto_publish = settings.get("mode") == "autopilot" and (
+                (publish_eligible and v2_auto_publish)
+                or ((not publish_eligible) and legacy_auto_publish)
+            )
             can_publish = draft.get("status") in {"waiting_ok", "approved", "scheduled"} or (
                 publish_eligible and draft.get("status") == "review"
             )
