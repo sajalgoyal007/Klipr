@@ -48,6 +48,7 @@ from db import Database, next_posting_slot
 from llm import (
     V2_REVIEWER_MODEL,
     V2_WRITER_MODEL,
+    _curated_three_fact_packet,
     generate_package,
     generate_v2_package,
     last_groq_headers,
@@ -206,15 +207,18 @@ def _v2_qa_gate_passed(
 ) -> bool:
     """QA gate: strict on grounding, >=75/100 when grounded 25/25 and clean.
 
-    Zero unsupported numbers/facts and zero deterministic hard failures remain
-    non-negotiable; a cleanly grounded 77/100 script is accepted with a
-    non-blocking warning instead of burning repairs and skipping the story.
+    Curated 3-fact story-bank packets accept 60-79 with a non-blocking warning
+    (weak conflict/payoff) while grounding <20, unsupported numbers/facts and
+    deterministic hard failures remain non-negotiable.
     """
     score = int(qa.get("score") or 0)
     grounding = int(qa.get("grounding") or 0)
     has_unsupported = bool(qa.get("has_unsupported_number_or_fact"))
     hard = v2_hard_failures(package, fact_packet)
-    min_score = 75 if grounding == 25 and not has_unsupported and not hard else 80
+    if _curated_three_fact_packet(fact_packet):
+        min_score = V2_CURATED_THREE_FACT_MIN_SCORE
+    else:
+        min_score = 75 if grounding == 25 and not has_unsupported and not hard else 80
     return (
         bool(qa.get("passed"))
         and score >= min_score
@@ -290,6 +294,7 @@ def _v2_fact_packet(idea: dict[str, Any]) -> dict[str, Any]:
         if url and url not in sources:
             sources.append(url)
     packet["source_urls"] = list(dict.fromkeys(str(url) for url in sources))
+    packet["curated_three_fact"] = bool(entry and len(packet.get("facts") or []) == 3)
     return packet
 
 
@@ -346,6 +351,13 @@ def _v2_metadata(
         "voice_warnings": [str(x) for x in (voice.get("voice_warnings") or []) if str(x).strip()],
         "voice_acoustics": voice.get("voice_acoustics") or {},
         "number_math_overlay": str(package.get("number_math_overlay") or ""),
+        "curated_three_fact": _curated_three_fact_packet(fact_packet),
+        "final_shot_repaired": str(package.get("final_shot_repaired") or ""),
+        "tts_runtime": str(
+            voice.get("voice_runtime")
+            or f"{voice.get('engine') or ''}:{voice.get('model') or ''}"
+        ),
+        "voice_f0_note": str(voice.get("voice_f0_note") or ""),
         "alignment_mode": str(alignment_mode or ""),
         "image_engine": visuals_summary,
         "clip_count": int(render_stats.get("clips") or 0),
@@ -360,6 +372,7 @@ def _v2_metadata(
 
 V2_HARD_QA_MIN_SCORE = 80
 V2_GROUNDED_QA_MIN_SCORE = 75
+V2_CURATED_THREE_FACT_MIN_SCORE = 60
 V2_MIN_DURATION_SECONDS = 12
 V2_MAX_DURATION_SECONDS = 58
 _V2_CONTROLLER_CHECKS = (
@@ -382,11 +395,14 @@ def v2_hard_qa_verified(metadata: dict[str, Any]) -> bool:
     breakdown = breakdown if isinstance(breakdown, dict) else {}
     score = int(metadata.get("qa_score") or 0)
     grounding = int(breakdown.get("factual_grounding") or 0)
-    min_score = (
-        V2_GROUNDED_QA_MIN_SCORE
-        if grounding == 25 and score >= V2_GROUNDED_QA_MIN_SCORE
-        else V2_HARD_QA_MIN_SCORE
-    )
+    if metadata.get("curated_three_fact") is True and grounding >= 20:
+        min_score = V2_CURATED_THREE_FACT_MIN_SCORE
+    else:
+        min_score = (
+            V2_GROUNDED_QA_MIN_SCORE
+            if grounding == 25 and score >= V2_GROUNDED_QA_MIN_SCORE
+            else V2_HARD_QA_MIN_SCORE
+        )
     hard_failures = (
         metadata.get("qa_hard_failures")
         or metadata.get("hard_failures")
@@ -396,6 +412,7 @@ def v2_hard_qa_verified(metadata: dict[str, Any]) -> bool:
     return (
         str(metadata.get("qa_status") or "").lower() == "passed"
         and score >= min_score
+        and (metadata.get("curated_three_fact") is not True or grounding >= 20)
         and metadata.get("has_unsupported_number_or_fact") is not True
         and not hard_failures
         and all(checks.get(key) is True for key in _V2_CONTROLLER_CHECKS)

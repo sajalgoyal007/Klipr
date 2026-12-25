@@ -93,6 +93,17 @@ class Config:
         )
     )
     gemini_api_key: str = field(default_factory=lambda: _env("GEMINI_API_KEY"))
+    # Optional V2 failover providers (OpenAI-compatible). Absent keys are skipped.
+    cerebras_api_key: str = field(default_factory=lambda: _env("CEREBRAS_API_KEY"))
+    openrouter_api_key: str = field(default_factory=lambda: _env("OPENROUTER_API_KEY"))
+    # Optional Sarvam Bulbul V4 Flash primary TTS. Absent key keeps Gemini/edge-tts.
+    sarvam_api_key: str = field(default_factory=lambda: _env("SARVAM_API_KEY"))
+    sarvam_tts_model: str = field(
+        default_factory=lambda: _env("SARVAM_TTS_MODEL", "bulbul:v4-flash")
+    )
+    sarvam_tts_speaker: str = field(
+        default_factory=lambda: _env("SARVAM_TTS_SPEAKER", "kabir_hi_conversational")
+    )
     # Prefer a fast, currently available Gemini text model.
     gemini_model: str = field(
         default_factory=lambda: _env("GEMINI_MODEL", "gemini-2.5-flash")

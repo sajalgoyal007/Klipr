@@ -42,6 +42,7 @@ log = logging.getLogger("klipr.v2_audio")
 GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 GEMINI_TTS_MODELS = ("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts")
 GEMINI_VOICES = ("Kore", "Puck", "Algenib")
+SARVAM_TTS_URL = "https://api.sarvam.ai/text-to-speech"
 
 # Style lives in metadata, never in the spoken transcript.
 VOICE_STYLE = (
@@ -65,6 +66,18 @@ def _gemini_key(config: Config) -> str:
 
 def _groq_key(config: Config) -> str:
     return str(getattr(config, "groq_api_key", "") or "").strip()
+
+
+def _sarvam_key(config: Config) -> str:
+    return str(getattr(config, "sarvam_api_key", "") or "").strip()
+
+
+def _sarvam_model(config: Config) -> str:
+    return str(getattr(config, "sarvam_tts_model", "") or "bulbul:v4-flash").strip()
+
+
+def _sarvam_speaker(config: Config) -> str:
+    return str(getattr(config, "sarvam_tts_speaker", "") or "kabir_hi_conversational").strip()
 
 
 def _retry_delay(response: requests.Response | None, attempt: int) -> float:
@@ -269,6 +282,58 @@ def _write_audio_bytes(payload: bytes, destination: Path, config: Config) -> Non
         raise RuntimeError("Could not decode Gemini TTS audio into WAV")
 
 
+def _sarvam_tts(
+    script: str, destination: Path, config: Config
+) -> dict[str, Any]:
+    """Optional env-gated Sarvam AI Bulbul V4 Flash Hindi TTS primary."""
+    key = _sarvam_key(config)
+    if not key:
+        raise RuntimeError("SARVAM_API_KEY is not configured")
+    model = _sarvam_model(config)
+    speaker = _sarvam_speaker(config)
+    payload = {
+        "inputs": [script],
+        "target_language_code": "hi-IN",
+        "model": model,
+        "speaker": speaker,
+        "speech_sample_rate": SAMPLE_RATE,
+    }
+    timeout = max(45, int(getattr(config, "llm_timeout", 90) or 90))
+    response = requests.post(
+        SARVAM_TTS_URL,
+        headers={"Content-Type": "application/json", "api-subscription-key": key},
+        json=payload,
+        timeout=timeout,
+    )
+    if response.status_code >= 400:
+        raise RuntimeError(f"Sarvam TTS returned HTTP {response.status_code}")
+    try:
+        body = response.json()
+    except ValueError as exc:
+        raise RuntimeError("Sarvam TTS returned non-JSON response") from exc
+    audios = body.get("audios") if isinstance(body, dict) else None
+    audio = _decode_audio_payload(audios[0]) if isinstance(audios, list) and audios else None
+    if audio is None or not _looks_like_audio(audio):
+        raise RuntimeError("Sarvam TTS returned no valid audio")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    source = destination.with_suffix(".sarvam_source")
+    source.write_bytes(audio)
+    try:
+        run_command(
+            [
+                config.ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
+                "-i", str(source), "-vn", "-ac", "1", "-ar", "24000",
+                "-c:a", "pcm_s16le", str(destination),
+            ],
+            timeout=180,
+        )
+    finally:
+        source.unlink(missing_ok=True)
+    if not destination.exists() or destination.stat().st_size < 1_000:
+        raise RuntimeError("Could not decode Sarvam TTS audio into WAV")
+    return {"engine": "sarvam", "model": model, "voice": speaker}
+
+
 async def _edge_stream(script: str, output: Path) -> list[dict]:
     """Stream Edge neural audio plus real WordBoundary timings."""
     if edge_tts is None:
@@ -336,6 +401,10 @@ def _edge_fallback(script: str, destination: Path, config: Config) -> dict[str, 
 # LUFS-I; Short #60 drifted to ~134 Hz / -19.3 dBFS RMS on a voice fallback.
 _VOICE_F0_MIN_HZ = 200.0
 _VOICE_F0_MAX_HZ = 310.0
+# Sarvam kabir_hi_conversational naturally speaks around 120 Hz; keep its own
+# band so primary TTS does not trigger a false fallback-pitch warning.
+_SARVAM_VOICE_F0_MIN_HZ = 100.0
+_SARVAM_VOICE_F0_MAX_HZ = 260.0
 _VOICE_RMS_MIN_DBFS = -19.0
 _VOICE_RMS_MAX_DBFS = -10.0
 
@@ -389,11 +458,13 @@ def _log_voice_runtime(
     engine = str(result.get("engine") or "")
     model = str(result.get("model") or "")
     voice = str(result.get("voice") or model)
-    params = (
-        f"style={VOICE_STYLE!r}"
-        if engine == "gemini"
-        else f"voice={EDGE_VOICE} rate={EDGE_RATE} pitch={EDGE_PITCH}"
-    )
+    if engine == "gemini":
+        params = f"style={VOICE_STYLE!r}"
+    elif engine == "sarvam":
+        params = f"model={model} speaker={voice} language=hi-IN"
+    else:
+        params = f"voice={EDGE_VOICE} rate={EDGE_RATE} pitch={EDGE_PITCH}"
+    runtime = f"{engine}:{model or voice} ({params})"
     log.info(
         "V2 voice runtime: engine=%s model=%s voice=%s params=%s "
         "rms_dbfs=%s f0_hz=%s cache_hit=%s tts_requests=%s boundaries=%s",
@@ -401,15 +472,27 @@ def _log_voice_runtime(
         result.get("cache_hit"), result.get("tts_requests"), len(result.get("boundaries") or []),
     )
     warnings: list[str] = []
-    if engine == "edge-tts":
-        warnings.append("tts_fallback:edge-tts")
-        log.warning(
-            "V2 voice fallback guard: edge-tts %s (%s) used — pitch/loudness "
-            "may drift from approved Gemini narration", voice, params,
-        )
     f0 = acoustics["f0_hz"]
     rms = acoustics["rms_dbfs"]
-    if f0 is not None and not (_VOICE_F0_MIN_HZ <= f0 <= _VOICE_F0_MAX_HZ):
+    f0_note = ""
+    if engine == "edge-tts":
+        warnings.append("tts_fallback:edge-tts")
+        f0_note = (
+            f"Measured F0={f0} Hz. Expected F0 drift from edge-tts fallback "
+            f"{EDGE_VOICE} rate={EDGE_RATE} pitch={EDGE_PITCH} "
+            "(Gemini/Sarvam primary TTS unavailable or quota-blocked); "
+            "warning-only, never hard-fails the draft."
+        )
+        log.warning(
+            "V2 voice fallback guard: edge-tts %s (%s) used — pitch/loudness "
+            "may drift from approved primary TTS. %s", voice, params, f0_note,
+        )
+    f0_min, f0_max = (
+        (_SARVAM_VOICE_F0_MIN_HZ, _SARVAM_VOICE_F0_MAX_HZ)
+        if engine == "sarvam"
+        else (_VOICE_F0_MIN_HZ, _VOICE_F0_MAX_HZ)
+    )
+    if f0 is not None and not (f0_min <= f0 <= f0_max):
         warnings.append(f"voice_pitch_out_of_bounds:{f0}Hz")
     if rms is not None and not (_VOICE_RMS_MIN_DBFS <= rms <= _VOICE_RMS_MAX_DBFS):
         warnings.append(f"voice_loudness_out_of_bounds:{rms}dBFS")
@@ -417,8 +500,17 @@ def _log_voice_runtime(
         log.warning("V2 voice drift guard: %s", "; ".join(warnings))
     result["voice_warnings"] = warnings
     result["voice_acoustics"] = acoustics
+    result["voice_runtime"] = runtime
+    result["voice_f0_note"] = f0_note
     if stats is not None:
-        stats.update({"voice_warnings": list(warnings), "voice_acoustics": dict(acoustics)})
+        stats.update({
+            "voice_warnings": list(warnings),
+            "voice_acoustics": dict(acoustics),
+            "voice_runtime": runtime,
+            "voice_f0_note": f0_note,
+            "tts_engine": engine,
+            "tts_model": model or voice,
+        })
     return result
 
 
@@ -430,14 +522,15 @@ def synthesize_v2_voice(
     cache_dir: Path | None = None,
     stats: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Speak the exact script with Gemini 3.8 Flash TTS (Edge as last resort).
+    """Speak the exact script with Sarvam/Gemini TTS (Edge as last resort).
 
-    One continuous request per Short; a content-addressed stage cache keyed by
-    sha256(model|voice|script) skips regeneration on retry/resume in the same
-    idea workspace. The returned dict always has ``path``, ``engine``,
-    ``model``, ``boundaries``, ``tts_requests`` and ``cache_hit``. Style
-    directions are sent as ``speech_metadata`` only; the spoken transcript is
-    byte-for-byte the approved script.
+    Sarvam Bulbul V4 Flash is primary when ``SARVAM_API_KEY`` is set, followed by
+    Gemini 3.8 Flash TTS and Edge as fallbacks. One continuous request per Short;
+    a content-addressed stage cache keyed by sha256(model|voice|script) skips
+    regeneration on retry/resume in the same idea workspace. The returned dict
+    always has ``path``, ``engine``, ``model``, ``boundaries``, ``tts_requests``
+    and ``cache_hit``. Style directions are sent as ``speech_metadata`` only;
+    the spoken transcript is byte-for-byte the approved script.
     """
     script = " ".join(str(script or "").split())
     if not script:
@@ -447,8 +540,35 @@ def synthesize_v2_voice(
         cache_dir is not None and getattr(config, "v2_stage_cache_enabled", True)
     ) else StageCache(None)
     key = _gemini_key(config)
+    sarvam_key = _sarvam_key(config)
+    sarvam_model = _sarvam_model(config)
+    sarvam_speaker = _sarvam_speaker(config)
     errors: list[str] = []
     tts_requests = 0
+
+    if sarvam_key:
+        sarvam_hit = cache.get_voice(
+            narration_hash(sarvam_model, sarvam_speaker, script)
+        )
+        if sarvam_hit is not None:
+            cached_path, meta = sarvam_hit
+            shutil.copy2(cached_path, destination)
+            boundaries = list(meta.get("boundaries") or [])
+            log.info(
+                "V2 voice cache hit: sarvam %s/%s (tts_requests=0)",
+                sarvam_model, sarvam_speaker,
+            )
+            result = {
+                "path": destination, "engine": "sarvam", "model": sarvam_model,
+                "voice": sarvam_speaker, "boundaries": boundaries,
+                "tts_requests": 0, "cache_hit": True, "narration_segments": 1,
+            }
+            if stats is not None:
+                stats.update({
+                    "tts_requests": 0, "cache_hit": True,
+                    "tts_engine": "sarvam", "tts_model": sarvam_model,
+                })
+            return _log_voice_runtime(result, config, stats=stats)
 
     # Cache lookup follows the exact generation order so model/voice never change.
     for model in GEMINI_TTS_MODELS:
@@ -472,21 +592,34 @@ def synthesize_v2_voice(
                 stats.update({"tts_requests": 0, "cache_hit": True, "tts_engine": "gemini", "tts_model": model})
             return _log_voice_runtime(result, config, stats=stats)
 
-    edge_key = narration_hash("edge-tts", EDGE_VOICE, script)
-    edge_hit = cache.get_voice(edge_key)
-    if edge_hit is not None:
-        cached_path, meta = edge_hit
-        shutil.copy2(cached_path, destination)
-        boundaries = list(meta.get("boundaries") or [])
-        log.info("V2 voice cache hit: edge-tts %s (tts_requests=0)", EDGE_VOICE)
-        result = {
-            "path": destination, "engine": "edge-tts", "model": EDGE_VOICE,
-            "boundaries": boundaries, "edge_boundary_error": "",
-            "tts_requests": 0, "cache_hit": True, "narration_segments": 1,
-        }
-        if stats is not None:
-            stats.update({"tts_requests": 0, "cache_hit": True, "tts_engine": "edge-tts", "tts_model": EDGE_VOICE})
-        return _log_voice_runtime(result, config, stats=stats)
+    if sarvam_key:
+        try:
+            tts_requests += 1
+            info = _sarvam_tts(script, destination, config)
+            cache.put_voice(
+                narration_hash(sarvam_model, sarvam_speaker, script), destination,
+                model=sarvam_model, voice=sarvam_speaker, boundaries=[],
+            )
+            log.info(
+                "V2 voice: sarvam %s/%s, %.1f KB, tts_requests=%s (1 continuous narration)",
+                sarvam_model, sarvam_speaker, destination.stat().st_size / 1024,
+                tts_requests,
+            )
+            result = {
+                "path": destination, "engine": info["engine"], "model": info["model"],
+                "voice": info["voice"], "boundaries": [],
+                "tts_requests": tts_requests, "cache_hit": False,
+                "narration_segments": 1,
+            }
+            if stats is not None:
+                stats.update({
+                    "tts_requests": tts_requests, "cache_hit": False,
+                    "tts_engine": "sarvam", "tts_model": sarvam_model,
+                })
+            return _log_voice_runtime(result, config, stats=stats)
+        except Exception as exc:
+            errors.append(f"sarvam/{sarvam_model}: {exc}")
+            log.warning("V2 Sarvam primary TTS failed (%s) — trying Gemini", exc)
 
     if key:
         timeout = max(45, int(getattr(config, "llm_timeout", 90) or 90))
@@ -543,8 +676,24 @@ def synthesize_v2_voice(
     else:
         errors.append("GEMINI_API_KEY is not configured")
 
+    edge_key = narration_hash("edge-tts", EDGE_VOICE, script)
+    edge_hit = cache.get_voice(edge_key)
+    if edge_hit is not None:
+        cached_path, meta = edge_hit
+        shutil.copy2(cached_path, destination)
+        boundaries = list(meta.get("boundaries") or [])
+        log.info("V2 voice cache hit: edge-tts %s (tts_requests=0)", EDGE_VOICE)
+        result = {
+            "path": destination, "engine": "edge-tts", "model": EDGE_VOICE,
+            "boundaries": boundaries, "edge_boundary_error": "",
+            "tts_requests": 0, "cache_hit": True, "narration_segments": 1,
+        }
+        if stats is not None:
+            stats.update({"tts_requests": 0, "cache_hit": True, "tts_engine": "edge-tts", "tts_model": EDGE_VOICE})
+        return _log_voice_runtime(result, config, stats=stats)
+
     log.warning(
-        "Gemini 3.8 TTS failed (%s) — falling back to %s",
+        "Primary/fallback TTS failed (%s) — falling back to %s",
         "; ".join(errors)[:300], EDGE_VOICE,
     )
     result = _edge_fallback(script, destination, config)

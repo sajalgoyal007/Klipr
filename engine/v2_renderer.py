@@ -193,10 +193,14 @@ def _clean_number_overlay(raw: Any) -> str:
     text = str(raw or "").translate(
         str.maketrans("०१२३४५६७८९", "0123456789")
     )
+    text = re.sub(r"[•|]", " · ", text)
     text = re.sub(r"[{}\\\r\n]", " ", text)
     text = re.sub(r"[^\d.,%xX×·\s\u0900-\u097F]", " ", text)
-    tokens = [tok for tok in text.split() if tok]
-    overlay = " · ".join(tokens[:3])
+    # Preserve the existing ' · ' separator instead of splitting it into a
+    # standalone token (which produced "104 · · · 2017"). Also heals legacy plates.
+    parts = [" ".join(part.split()) for part in text.split("·")]
+    tokens = [part for part in parts if part][:3]
+    overlay = " · ".join(tokens)
     return overlay[:26].strip()
 
 

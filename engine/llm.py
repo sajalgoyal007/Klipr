@@ -55,6 +55,9 @@ V2_GEMINI_URL = (
     "https://generativelanguage.googleapis.com/v1beta/models/"
     "gemini-3.5-flash-lite:generateContent"
 )
+# Optional OpenAI-compatible failover endpoints (enabled only when their key is set).
+CEREBRAS_BASE = "https://api.cerebras.ai/v1"
+OPENROUTER_BASE = "https://openrouter.ai/api/v1"
 
 # Per-process memory of retired model IDs and successfully discovered ones, so
 # only the first generation pays the 404/discovery round-trip.
@@ -3334,7 +3337,7 @@ def score_quality(
 _GROQ_LOCK = threading.RLock()  # reentrant: header recording runs inside the chat lock
 _V2_GROQ_LOCK = _GROQ_LOCK  # explicit alias for callers inspecting the gate
 _V2_GROQ_MAX_RETRIES = 2  # initial attempt + 2 retries
-_V2_RETRYABLE_STATUSES = (429, 503)
+_V2_RETRYABLE_STATUSES = (429, 500, 502, 503, 504)
 _MAX_RETRY_AFTER_SECONDS = 60.0  # cap pathological Retry-After; then use backup
 _LAST_GROQ_HEADERS: dict[str, str] = {}
 
@@ -3433,7 +3436,11 @@ def _v2_response_text(data: Any, provider: str) -> str:
 
 
 def _gemini_native_json(
-    system_instruction: str, user_prompt: str, config: Config = CFG
+    system_instruction: str,
+    user_prompt: str,
+    config: Config = CFG,
+    *,
+    max_attempts: int = 3,
 ) -> dict[str, Any]:
     """Gemini 3.5 Flash-Lite native generateContent call, strict JSON output.
 
@@ -3454,12 +3461,13 @@ def _gemini_native_json(
             "thinkingConfig": {"thinking_level": "minimal"},
         },
     }
-    for attempt in range(3):
+    attempts = max(1, int(max_attempts))
+    for attempt in range(attempts):
         response = requests.post(
             V2_GEMINI_URL, headers=headers, json=payload, timeout=config.llm_timeout
         )
         status = _v2_status(response)
-        if status in _V2_RETRYABLE_STATUSES and attempt < 2:
+        if status in _V2_RETRYABLE_STATUSES and attempt < attempts - 1:
             time.sleep(_v2_retry_delay(response, attempt))
             continue
         if status >= 400:
@@ -3467,7 +3475,7 @@ def _gemini_native_json(
         try:
             return _extract_json(_v2_response_text(response.json(), "gemini"))
         except ValueError:
-            if attempt < 2:
+            if attempt < attempts - 1:
                 continue
             raise
     raise RuntimeError("Gemini V2 writer did not return a result")
@@ -3565,19 +3573,179 @@ def _cloudflare_v2_chat(
     return _extract_json(_v2_response_text(response.json(), "cloudflare"))
 
 
+# Optional env-gated OpenAI-compatible V2 failover providers. A missing key
+# means the provider is skipped without failing the run.
+V2_CEREBRAS_MODEL = "llama-3.3-70b"
+V2_OPENROUTER_MODEL = "openai/gpt-oss-120b"
+_V2_OPTIONAL_PROVIDERS = (
+    ("cerebras", "cerebras_api_key", CEREBRAS_BASE, V2_CEREBRAS_MODEL),
+    ("openrouter", "openrouter_api_key", OPENROUTER_BASE, V2_OPENROUTER_MODEL),
+)
+
+
+class _V2ProviderError(RuntimeError):
+    """Provider failure carrying an HTTP status when one was returned."""
+
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def _v2_is_failover_error(exc: Exception) -> bool:
+    """True for 429/5xx, network timeouts, and empty/malformed JSON."""
+    status = getattr(exc, "status", None)
+    if isinstance(status, int) and (status == 429 or 500 <= status < 600):
+        return True
+    text = str(exc).lower()
+    if re.search(r"\bhttp\s+(429|5\d{2})\b", text):
+        return True
+    return any(marker in text for marker in (
+        "timeout", "timed out", "connection", "did not contain a json object",
+        "empty json", "no json", "no text", "non-json", "no audio",
+    ))
+
+
+def _openai_compatible_v2_chat(
+    messages: list[dict[str, str]],
+    config: Config,
+    *,
+    base_url: str,
+    api_key: str,
+    model: str,
+    label: str,
+    temperature: float = 0.2,
+    max_tokens: int = 1800,
+) -> dict[str, Any]:
+    """One bounded OpenAI-compatible JSON call for an optional V2 provider."""
+    key = _clean_value(api_key)
+    if not key:
+        raise RuntimeError(f"{label} API key is not configured")
+    url = f"{normalize_base_url(base_url)}/chat/completions"
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {key}"}
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "response_format": {"type": "json_object"},
+    }
+    for attempt in range(2):
+        try:
+            response = requests.post(
+                url, headers=headers, json=payload, timeout=config.llm_timeout
+            )
+        except requests.RequestException as exc:
+            raise _V2ProviderError(f"{label} request failed: {exc}") from exc
+        status = _v2_status(response)
+        if status >= 400:
+            if status == 400 and "response_format" in payload:
+                payload = dict(payload)
+                payload.pop("response_format", None)
+                continue
+            raise _V2ProviderError(f"{label} returned HTTP {status}", status=status)
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise _V2ProviderError(f"{label} returned non-JSON response") from exc
+        try:
+            return _extract_json(_v2_response_text(body, label))
+        except ValueError as exc:
+            if "response_format" in payload:
+                payload = dict(payload)
+                payload.pop("response_format", None)
+                continue
+            raise _V2ProviderError(f"{label} returned empty JSON: {exc}") from exc
+    raise _V2ProviderError(f"{label} did not return a result")
+
+
+def _v2_optional_provider_failover(
+    messages: list[dict[str, str]], config: Config, *, max_tokens: int = 1800
+) -> tuple[dict[str, Any], str, str] | None:
+    """Try env-gated Cerebras then OpenRouter; return (data, model, mode) or None."""
+    for label, attr, base, model in _V2_OPTIONAL_PROVIDERS:
+        key = _clean_value(getattr(config, attr, ""))
+        if not key:
+            continue
+        try:
+            data = _openai_compatible_v2_chat(
+                messages, config, base_url=base, api_key=key, model=model,
+                label=label, max_tokens=max_tokens,
+            )
+            log.info("V2 failover provider succeeded: %s (%s)", label, model)
+            return data, model, label
+        except Exception as exc:
+            log.warning("V2 failover provider %s unavailable (%s)", label, exc)
+    return None
+
+
+def _v2_failover_json(
+    system_instruction: str,
+    user_prompt: str,
+    config: Config,
+    *,
+    max_tokens: int = 1800,
+    temperature: float = 0.2,
+) -> tuple[dict[str, Any], str]:
+    """Gemini → Groq → optional Cerebras/OpenRouter; never crash on one limit."""
+    messages = [
+        {"role": "system", "content": system_instruction},
+        {"role": "user", "content": user_prompt},
+    ]
+    failures: list[str] = []
+    if _clean_value(getattr(config, "gemini_api_key", "")):
+        try:
+            return (
+                _gemini_native_json(
+                    system_instruction, user_prompt, config, max_attempts=2
+                ),
+                V2_WRITER_MODEL,
+            )
+        except Exception as exc:
+            failures.append(f"Gemini: {exc}")
+            log.warning("V2 Gemini call failed (%s) — trying next provider", exc)
+    else:
+        failures.append("Gemini unavailable (no key)")
+
+    if _clean_value(getattr(config, "groq_api_key", "")):
+        try:
+            return (
+                _groq_v2_chat(
+                    messages, config, model=V2_REVIEWER_MODEL,
+                    temperature=temperature, max_tokens=max_tokens,
+                ),
+                V2_REVIEWER_MODEL,
+            )
+        except Exception as exc:
+            failures.append(f"Groq: {exc}")
+            log.warning("V2 Groq call failed (%s) — trying optional failover", exc)
+    else:
+        failures.append("Groq unavailable (no key)")
+
+    optional = _v2_optional_provider_failover(
+        messages, config, max_tokens=max_tokens
+    )
+    if optional is not None:
+        data, model, _mode = optional
+        return data, model
+    raise RuntimeError(
+        "V2 writer unavailable: all configured providers failed — "
+        + " | ".join(failures)
+    )
+
+
 V2_WRITER_SYSTEM_PROMPT = """You are the V2 cinematic-story writer for Klipr.
 
 Write ONE self-contained cinematic micro-story in natural, spoken bolchal North Indian Hindi, written entirely in Devanagari script. It runs 19–24 seconds when spoken: 6 shots × 8–10 words (total 48–60 spoken Devanagari words). Each shot is 1-2 short punchy lines (aim 5–9 words per line). Cut every preamble; never pad.
 
 NON-NEGOTIABLE STORY RULES:
 - AGGRESSIVE 2-SECOND HOOK (NON-NEGOTIABLE): Line 1 of shot 1 is ALWAYS 7–11 punchy spoken Hindi words stating the shocking anomaly or conflict DIRECTLY — the twist first, zero location preamble, zero "ek aisa anokha ilaka hai", zero warm-up, zero vague philosophical or rhetorical questions, no "क्या आप जानते हैं", "दोस्तों", "क्या खाली जगह की कोई कीमत होती है" or "इस वीडियो में". Generic cadence only (NOT story-specific): "Is gaanv ke kisi bhi ghar mein darwaza nahi hai!" or "4,000 saal purane is shahar mein jahaz aate the!" — jump straight to the impossible detail in Devanagari Hindi grounded in THIS story's fact packet.
-- ENDING / COMMENT BAIT: after the concrete payoff, close the final shot on a crisp 2-3 word binary question ("हाँ या ना?", "सच या झूठ?", "सही या गलत?") to spark comments. Never end on a flat textbook summary or an open-ended unanswered story question.
+- ENDING / COMMENT BAIT: after the concrete payoff, close the final shot on a crisp verified payoff/consequence line. A short natural topic-specific CTA question is allowed when it fits (including "हाँ या ना?" / "सच या झूठ?"), but never force a robotic quiz on factual heritage/history stories and never end on a vague unanswered question.
 - HOOK HEADLINE BADGE: provide "hook_headline" with 3–5 bold Devanagari words for Frame 0 (e.g. "बिन दरवाज़े का गाँव!") separate from captions, grounded STRICTLY in the approved fact packet (no invented claims or unsupported numbers).
 - Drop a fresh visual clue every 2–4 seconds. Move in a straight line: concrete problem → discovery → memorable payoff. The final 3 seconds must deliver a concrete surprise/payoff that answers the opening contradiction; never end on a flat textbook summary.
 - If the fact packet includes a surprising concrete cost/quantity (only from allowed_quantities), end on that punchline in the final shot. Never invent any number.
 - Write the way people actually talk in North India (bolchal). Simple, direct, speakable Devanagari Hindi only. No romanized Hindi, no English narration, no invented idioms or gibberish.
 - Preferred spoken examples (use only where natural — never force all of them): "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला".
-- BANNED stiff/newsreader/cliché phrases (never use): "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया", "हवाई जहाज जैसी तकनीक", "उपग्रह", "परीक्षण", "अनूठा". Use simple बोलचाल words instead (सैटेलाइट, टेस्ट, अलग/अजीब).
+- BANNED stiff/newsreader/cliché phrases (never use): "अंतरिक्ष के इस आधुनिक युग में", "प्रायोगिक संचार उपग्रह", "एंटेना परीक्षण", "धातु रहित", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया", "हवाई जहाज जैसी तकनीक", "परीक्षण", "अनूठा". Use simple बोलचाल words instead (सैटेलाइट, टेस्ट, अलग/अजीब).
 - Never repeat the same phrase, sentence, or inflected form of a descriptive word (such as अनोखा / अनोखे) in adjacent lines/scenes. Each line must add a new fact, action, or consequence.
 - Every factual beat must cite approved claim IDs from the supplied fact packet in that scene's "claim_ids" field. Use only those IDs. Faithful spoken Hindi paraphrases of an approved claim are allowed when they preserve exact factual meaning; inventing new mechanisms, entities, quantities or causal claims is not.
 - Match the exact historical era, setting, and hardware described in THIS story's fact_packet — never invent props, vehicles, or devices from other stories.
@@ -3607,7 +3775,7 @@ Return STRICT JSON with exactly this shape:
 
 "motion" must be exactly one of: punch_in | detail_crop | pull_out | reveal.
 "sfx_cue" must be exactly one of: boom | whoosh | pulse | riser | chime.
-Exactly six scenes. Total must be 48–60 words (6 shots × 8–10 words, 19–24s). Line 1 of shot 1 must be 7–11 punchy words stating the anomaly directly. End on a crisp binary question ("हाँ या ना?" / "सच या झूठ?"). Include "hook_headline" (3–5 bold Devanagari words grounded strictly in the fact packet). The six scene texts joined with single spaces must equal the script exactly."""
+Exactly six scenes. Total must be 48–60 words (6 shots × 8–10 words, 19–24s). Line 1 of shot 1 must be 7–11 punchy words stating the anomaly directly. End on a crisp verified payoff/consequence line (or a short natural topic-specific CTA question). Include "hook_headline" (3–5 bold Devanagari words grounded strictly in the fact packet). The six scene texts joined with single spaces must equal the script exactly."""
 
 V2_QA_SYSTEM_PROMPT = """You are Klipr's strict independent V2 QA reviewer. You did not write this script. Judge it coldly against the supplied fact packet and return STRICT JSON only.
 
@@ -3617,7 +3785,7 @@ Score each dimension within its cap:
 - factual_grounding: 0–25. Every factual beat cites an approved claim id; faithful Hindi paraphrases of an approved claim are grounded; no invented numbers, percentages, multipliers, dates or quotes. Give 25 only when grounding is flawless.
 - spoken_hindi_grammar: 0–20. Natural spoken bolchal North Indian Hindi in Devanagari, correct gender/plural agreement, no romanization or gibberish. Penalize newsreader/textbook/formal Hindi and stiff phrases.
 - visual_potential: 0–10. Six filmable shots; no charts, cards, text, UI, graphs, dashboards, logos or watermarks.
-- payoff: 0–15. The final seconds answer the opening hook with a concrete surprise/payoff (a punchy fact/result), then close on a crisp binary comment question ("हाँ या ना?" / "सच या झूठ?"), not a flat chronological textbook ending. Do NOT penalize a binary comment CTA question.
+- payoff: 0–15. The final seconds answer the opening hook with a concrete surprise/payoff (a punchy fact/result), then close on a crisp verified payoff/consequence line (or a short natural topic-specific CTA question), not a flat chronological textbook ending. Do NOT penalize a short natural CTA question.
 
 Return STRICT JSON:
 {
@@ -3634,7 +3802,7 @@ Return STRICT JSON:
 
 A perfect review totals 100. Be conservative: 25/25 grounding is reserved for a script with zero unsupported quantities and zero uncited factual beats.
 Set has_unsupported_number_or_fact=true if any number/date/percentage/multiplier/rupee amount/quoted fact appears without exact support in fact_packet.allowed_quantities or approved claims. CROSS-CHECK BINDINGS, NOT JUST DIGITS: verify that every quantity stays attached to the exact entity/role/route it modifies in the approved claim statements (e.g. passengers vs crew, origin vs destination, year vs event, cost vs object). If a supported number is swapped onto the wrong role, route, date, or entity, or if a route/city is changed from the approved evidence, flag it as a hard failure and set has_unsupported_number_or_fact=true even when the digit itself appears in allowed_quantities.
-Style rules: penalize stiff/cliché phrases like "अंतरिक्ष के इस आधुनिक युग में", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया". Do not penalize faithful conversational Hindi paraphrases that preserve the exact factual meaning of a cited claim ID. Flag inaccurate paraphrases that change the meaning of an approved claim, repeated same phrase in adjacent lines, new entities, mechanisms, quantities, dates or causal claims. Visual prompts must match ONLY the exact era, setting, and hardware in THIS story's fact_packet — flag invented props or vehicles from other stories. Reward natural spoken words like "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला" when context fits. If the fact packet includes a surprising concrete allowed quantity/cost and the script misses that punchline, mark payoff weak/repairable."""
+Style rules: penalize stiff/cliché phrases like "अंतरिक्ष के इस आधुनिक युग में", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया". Do not penalize faithful conversational Hindi paraphrases that preserve the exact factual meaning of a cited claim ID. Flag inaccurate paraphrases that change the meaning of an approved claim, repeated same phrase in adjacent lines, new entities, mechanisms, quantities, dates or causal claims. Visual prompts must match ONLY the exact era, setting, and hardware in THIS story's fact_packet — flag invented props or vehicles from other stories. Reward natural spoken words like "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला" when context fits. If the fact packet includes a surprising concrete allowed quantity/cost and the script misses that punchline, mark payoff weak/repairable. NEVER demand, suggest, or reward a new percentage, statistic, count, cost, multiplier, or any quantitative payoff absent from fact_packet.allowed_quantities — never write hypothetical examples such as "cut delivery time by X%". When allowed_quantities is limited, ask only for a concrete non-numeric payoff grounded in the approved claims."""
 
 
 _V2_MAGNETIC_PACKET_TERMS = re.compile(
@@ -3776,7 +3944,7 @@ def _v2_writer_prompt(
         f"AVOID THESE ANGLES:\n{avoid}\n\n"
         "WORD BUDGET: 48–60 Devanagari words total (19–24s for higher retention and replay), 6 shots × 8–10 words, 5–9 words per punchy line. "
         "Line 1 of shot 1 MUST be 7–11 punchy spoken Hindi words stating the shocking anomaly/conflict directly (no location preamble, no 'ek aisa anokha ilaka hai', no vague philosophical questions or warm-ups). "
-        "Use spoken bolchal Hindi, avoid banned newsreader phrases, deliver the concrete payoff using only an allowed quantity from the fact packet, and close with a crisp binary question ('हाँ या ना?' / 'सच या झूठ?') to spark comments. "
+        "Use spoken bolchal Hindi, avoid banned newsreader phrases, deliver the concrete payoff using only an allowed quantity from the fact packet, and close with a crisp verified payoff/consequence line (or a short natural topic-specific CTA question). "
         "Provide 'hook_headline': 3–5 bold Devanagari words for the Frame 0 badge, grounded strictly in the approved fact packet. "
         "Write the clean hashtag-free Hindi title, structured 3-part description with 3-5 clean hashtags on the last line, and 5-8 keyword tags described in the system prompt. "
         "The script must equal the six scene texts joined with single spaces.\n"
@@ -3838,15 +4006,51 @@ def _v2_fact_corpus(fact_packet: dict[str, Any] | None) -> tuple[str, set[str]]:
     return corpus, stems
 
 
+def _v2_headline_unapproved_number_word(
+    token: str,
+    allowed_values: set[float],
+    allowed_pairs: set[tuple[float, str]],
+    allowed_texts: set[str],
+) -> bool:
+    """True when a Devanagari token is a number/month/unit word outside approved quantities."""
+    if token in allowed_texts:
+        return False
+    number_vocab = (
+        set(_V2_HINDI_NUMBER_WORDS)
+        | set(_V2_NUM_WORDS)
+        | set(_V2_NUM_SCALES)
+        | set(_V2_UNIT_TOKENS)
+    )
+    if token not in number_vocab:
+        return False
+    parsed = _v2_parse_quantity(token)
+    return not (
+        parsed
+        and (parsed in allowed_pairs or (not parsed[1] and parsed[0] in allowed_values))
+    )
+
+
 def sanitize_hook_headline(
     raw: Any,
     fact_packet: dict[str, Any] | None = None,
     *,
     fallback_text: str = "",
+    script_text: str = "",
 ) -> str:
     """Return a 3–5 word Devanagari Frame 0 badge grounded in approved facts."""
     packet = fact_packet if isinstance(fact_packet, dict) else {}
     corpus, fact_stems = _v2_fact_corpus(packet)
+    # Curated English-only fact packets yield zero Devanagari stems; ground
+    # badge content words against the validated spoken script instead, then
+    # enforce the same strict approved-quantity gate below.
+    english_only = not fact_stems
+    if english_only:
+        corpus = str(script_text or fallback_text or "")
+        fact_stems = {
+            _v2_hindi_stem(tok)
+            for tok in _V2_HEADLINE_TOKEN_RE.findall(corpus)
+        }
+        fact_stems.discard("")
     allowed_numbers = {
         str(q).replace(",", "").strip()
         for q in (packet.get("allowed_quantities") or [])
@@ -3878,10 +4082,38 @@ def sanitize_hook_headline(
         tok not in _V2_HEADLINE_FILLER and not tok.isdigit() for tok in kept
     ):
         return ""
+    dangling = {"का", "की", "के", "में", "से", "को", "पर", "ने", "और", "या", "ही", "भी", "तो"}
+    while kept and kept[-1] in dangling:
+        kept.pop()
+    while kept and kept[0] in dangling:
+        kept.pop(0)
+    if len(kept) < V2_HEADLINE_MIN_WORDS or not any(
+        tok not in _V2_HEADLINE_FILLER and not tok.isdigit() for tok in kept
+    ):
+        return ""
     headline = " ".join(kept).strip()
     blocked, _ = _v2_has_unsupported_number_or_fact(headline, packet)
     if blocked or re.search(r"[A-Za-z]", headline) or len(headline) > V2_HEADLINE_MAX_CHARS:
         return ""
+    if english_only:
+        # Numbers in an English-evidence badge must come from approved
+        # quantities only ("एक" and similar discourse fillers stay allowed as
+        # in the strict path; fractional/percentage/unapproved counts are not).
+        allowed_values, allowed_pairs = _v2_allowed_quantities(packet)
+        allowed_texts = _v2_allowed_quantity_texts(packet)
+        for token in _V2_HEADLINE_TOKEN_RE.findall(headline):
+            if token.isdigit():
+                value = float(token.translate(_DEVANAGARI_DIGITS).replace(",", ""))
+                if not (
+                    token in allowed_texts
+                    or (value, "") in allowed_pairs
+                    or value in allowed_values
+                ):
+                    return ""
+            elif token not in _V2_HEADLINE_FILLER and _v2_headline_unapproved_number_word(
+                token, allowed_values, allowed_pairs, allowed_texts
+            ):
+                return ""
     return headline + ("!" if not headline.endswith(("!", "?")) else "")
 
 
@@ -3936,7 +4168,8 @@ def _v2_normalize(
     }, idea=idea)
     result = {
         "hook_headline": sanitize_hook_headline(
-            data.get("hook_headline"), fact_packet, fallback_text=hook_line
+            data.get("hook_headline"), fact_packet, fallback_text=hook_line,
+            script_text=script,
         ),
         "hook_line": hook_line,
         "title": clean["title"],
@@ -3996,9 +4229,22 @@ _V2_UNIT_TOKENS = {
     "प्रतिशत": "%", "प्रतिशतों": "%", "फीसदी": "%", "फीसद": "%",
     "percent": "%", "percentage": "%", "गुना": "x", "गुणा": "x", "x": "x",
 }
+_V2_UNIT_ALIASES = {
+    "metre": "metre", "metres": "metre", "meter": "metre", "meters": "metre",
+    "मीटर": "metre", "मी": "metre",
+    "km": "km", "kilometre": "km", "kilometres": "km", "kilometer": "km", "kilometers": "km",
+    "किलोमीटर": "km", "किमी": "km",
+    "year": "year", "years": "year", "वर्ष": "year", "साल": "year", "बरस": "year",
+    "दिन": "day", "day": "day", "days": "day",
+    "घंटा": "hour", "घंटे": "hour", "hour": "hour", "hours": "hour",
+}
+_V2_UNIT_CATEGORY = {
+    "metre": "length", "km": "length",
+    "year": "time", "day": "time", "hour": "time",
+}
 _V2_QUANTITY_TOKEN_RE = re.compile(r"[A-Za-z\u0900-\u097F]+")
 _V2_DIGIT_QUANTITY_RE = re.compile(
-    r"\d+(?:\.\d+)?\s*(?:%|प्रतिशत|फीसदी|फीसद|[xX]|गुना|गुणा|[kKmM])?"
+    r"\d+(?:\.\d+)?\s*(?:%|प्रतिशत|फीसदी|फीसद|[xX×]|गुना|गुणा|km\b|किमी|[kK](?![A-Za-z])|[mM](?![A-Za-z]))?"
 )
 
 
@@ -4012,19 +4258,35 @@ def _v2_parse_quantity(raw: Any) -> tuple[float, str] | None:
     if not text:
         return None
     match = re.search(
-        r"(\d+(?:\.\d+)?)\s*(%|प्रतिशत|फीसदी|फीसद|[xX]|गुना|गुणा|[kKmM]|हज़ार|हजार|लाख|करोड़)?",
+        r"(\d+(?:\.\d+)?)\s*(%|प्रतिशत|फीसदी|फीसद|[xX×]|गुना|गुणा|km\b|kilometres?\b|kilometers?\b|metres?\b|meters?\b|किमी|किलोमीटर|मीटर|[kK](?![A-Za-z])|[mM](?![A-Za-z])|हज़ार|हजार|लाख|करोड़)?",
         text,
+        re.I,
     )
     if match:
         value = float(match.group(1))
-        marker = (match.group(2) or "").lower()
+        marker_raw = (match.group(2) or "")
+        marker = marker_raw.lower()
+        tail = text[match.end():match.end() + 1]
+        # Single-letter multipliers (k/m) are ambiguous with units like metres/km.
+        # Treat as shorthand multiplier only when attached to the number and not
+        # followed by a letter (e.g. 10k, 2M). "182 m" / "182 metres" => bare number.
+        if marker in {"k", "m"}:
+            attached = match.group(0).rstrip().lower().endswith(marker)
+            spaced = bool(re.search(r"\d\s+[kKmM]$", match.group(0)))
+            if tail.isalpha() or spaced:
+                marker = ""
+                marker_raw = ""
         if marker in {"हज़ार", "हजार", "k"}:
             return value * 1000, ""
         if marker in {"लाख", "m"}:
             return value * 100000, ""
         if marker == "करोड़":
             return value * 10000000, ""
-        return value, _V2_NUM_UNITS.get(marker, "")
+        if marker in {"km", "किमी", "किलोमीटर", "kilometre", "kilometres", "kilometer", "kilometers"}:
+            return value, "km"
+        if marker in {"मीटर", "मी", "metre", "metres", "meter", "meters"}:
+            return value, "metre"
+        return value, _V2_NUM_UNITS.get(marker, marker if marker in {"x", "%"} else "")
     tokens = _V2_QUANTITY_TOKEN_RE.findall(text.lower())
     total = 0.0
     current = 0.0
@@ -4047,6 +4309,31 @@ def _v2_parse_quantity(raw: Any) -> tuple[float, str] | None:
     return (total, unit) if found else None
 
 
+def _v2_normalize_unit(text: Any) -> str:
+    raw = str(text or "").strip().lower()
+    return _V2_UNIT_ALIASES.get(raw, raw)
+
+
+def _v2_extract_explicit_unit(context: str) -> str:
+    """Return a unit only when it is the immediate next token(s) after a number.
+
+    Avoids binding a later number's unit across unrelated words (e.g. "104 satellites ... साल 2017").
+    """
+    tokens = _V2_QUANTITY_TOKEN_RE.findall(str(context or "").lower())
+    fillers = {"के", "का", "की", "से", "लगभग", "करीब", "around", "about"}
+    seen_filler = 0
+    for token in tokens:
+        if token in _V2_UNIT_ALIASES:
+            return _V2_UNIT_ALIASES[token]
+        # Only permit a short qualifier between a number and its unit; do not
+        # bind a unit across unrelated content or a later number ("104 सैटेलाइट! साल 2017").
+        if token in fillers and seen_filler < 2:
+            seen_filler += 1
+            continue
+        return ""
+    return ""
+
+
 def _v2_extract_quantities(text: str) -> list[tuple[float, str]]:
     """Find every quantity spoken in a Hindi script (digits and words)."""
     normalized = str(text or "").translate(_DEVANAGARI_DIGITS)
@@ -4054,10 +4341,16 @@ def _v2_extract_quantities(text: str) -> list[tuple[float, str]]:
     for match in _V2_DIGIT_QUANTITY_RE.finditer(normalized):
         parsed = _v2_parse_quantity(match.group(0))
         if parsed:
+            unit = _v2_extract_explicit_unit(normalized[match.end():match.end() + 20])
+            if unit:
+                parsed = (parsed[0], unit)
             found.append(parsed)
     group: list[str] = []
-    for token in _V2_QUANTITY_TOKEN_RE.findall(normalized):
-        word = token.lower()
+    tokens = _V2_QUANTITY_TOKEN_RE.findall(normalized)
+    token_iter = list(tokens)
+    i = 0
+    while i < len(token_iter):
+        word = token_iter[i].lower()
         quantity_word = (
             word in _V2_NUM_WORDS
             or word in _V2_NUM_SCALES
@@ -4065,12 +4358,27 @@ def _v2_extract_quantities(text: str) -> list[tuple[float, str]]:
         )
         if quantity_word:
             group.append(word)
+            i += 1
             continue
         if group:
             parsed = _v2_parse_quantity(" ".join(group))
             if parsed:
+                # attach explicit unit after a Hindi number phrase ("एक सौ बयासी मीटर")
+                unit = ""
+                j = i
+                while j < len(token_iter) and j < i + 2:
+                    nxt = token_iter[j].lower()
+                    if nxt in _V2_UNIT_ALIASES:
+                        unit = _V2_UNIT_ALIASES[nxt]
+                        break
+                    if nxt not in {"के", "का", "की", "से", "लगभग", "करीब", "around", "about"}:
+                        break
+                    j += 1
+                if unit:
+                    parsed = (parsed[0], unit)
                 found.append(parsed)
             group = []
+        i += 1
     if group:
         parsed = _v2_parse_quantity(" ".join(group))
         if parsed:
@@ -4099,8 +4407,15 @@ def _v2_allowed_quantities(fact_packet: dict[str, Any]) -> tuple[set[float], set
             item = item.get("value") or item.get("quantity") or item.get("text")
         parsed = _v2_parse_quantity(item)
         if parsed:
-            values.add(parsed[0])
-            pairs.add(parsed)
+            value, unit = parsed[0], _v2_normalize_unit(parsed[1])
+            # Also capture explicit unit from the raw source string (e.g. "182 metres").
+            if not unit:
+                unit = _v2_extract_explicit_unit(str(item or ""))
+            values.add(value)
+            pairs.add((value, unit))
+            # Bare numeric is allowed for an approved quantity; unit/role binding
+            # still rejects conflicting explicit units/roles.
+            pairs.add((value, ""))
     return values, pairs
 
 
@@ -4109,8 +4424,23 @@ def _v2_quantity_unsupported(
 ) -> bool:
     values, pairs = allowed
     value, unit = quantity
+    unit = _v2_normalize_unit(unit)
     if (value, unit) in pairs or (not unit and value in values):
         return False
+    # Known unit but value not approved for that unit/category.
+    if unit:
+        # If the same value is approved with a conflicting explicit unit, reject.
+        approved_units = {u for v, u in pairs if v == value and u}
+        if approved_units:
+            if unit in approved_units:
+                return False
+            cat = _V2_UNIT_CATEGORY.get(unit)
+            approved_cats = {_V2_UNIT_CATEGORY.get(u) for u in approved_units}
+            if cat and cat in approved_cats:
+                return True  # e.g. km when metres approved
+            # different/unknown category with explicit unit: reject as unsupported
+            return True
+        # No approved unit for this value; fall through to value check below.
     # Small unitless numerals ("एक", "दो") are discourse, not factual claims.
     if unit == "" and float(value).is_integer() and 1 <= value <= 9:
         return False
@@ -4269,10 +4599,99 @@ def _v2_quantity_role_binding_failures(
     return failures
 
 
+# Approved alphanumeric identifiers (e.g. PSLV-C37, IC-814) contain digits that
+# are part of a name, not standalone quantities. Only the exact approved
+# designation's own digit span may be exempted.
+_V2_DESIGNATION_RE = re.compile(
+    r"(?<![A-Za-z0-9\-])([A-Za-z]+(?:-[A-Za-z]+)*-?\d+)(?![A-Za-z0-9])"
+)
+_V2_LATIN_TO_DEVANAGARI_LETTER = {
+    "A": "ए", "B": "बी", "C": "सी", "D": "डी", "E": "ई",
+    "F": "एफ", "G": "जी", "H": "एच", "I": "आई", "J": "जे",
+    "K": "के", "L": "एल", "M": "एम", "N": "एन", "O": "ओ",
+    "P": "पी", "Q": "क्यू", "R": "आर", "S": "एस", "T": "टी",
+    "U": "यू", "V": "वी", "W": "डब्ल्यू", "X": "एक्स",
+    "Y": "वाई", "Z": "ज़ेड",
+}
+
+
+def _v2_approved_designations(fact_packet: dict[str, Any]) -> set[str]:
+    """Exact alphanumeric designations appearing in approved title/facts/excerpts."""
+    if not isinstance(fact_packet, dict):
+        return set()
+    sources = set(_v2_evidence_texts(fact_packet))
+    for key in ("topic", "title", "source_excerpt", "statement"):
+        value = fact_packet.get(key)
+        if isinstance(value, str) and value.strip():
+            sources.add(value)
+    terms = fact_packet.get("hook_terms")
+    if isinstance(terms, (list, tuple, set)):
+        sources.update(str(item) for item in terms if str(item).strip())
+    elif isinstance(terms, str) and terms.strip():
+        sources.add(terms)
+    designations: set[str] = set()
+    for source in sources:
+        normalized = source.translate(_DEVANAGARI_DIGITS)
+        for match in _V2_DESIGNATION_RE.finditer(normalized):
+            designations.add(match.group(1).upper())
+    return designations
+
+
+def _v2_designation_matchers(fact_packet: dict[str, Any]) -> list[re.Pattern[str]]:
+    """Build exact-case/transliteration matchers for approved designations only."""
+    patterns: list[re.Pattern[str]] = []
+    digit_map = str.maketrans("0123456789", "०१२३४५६७८९")
+    for code in sorted(_v2_approved_designations(fact_packet)):
+        parsed = re.match(r"^([A-Z\-]+?)(\d+)$", code)
+        if not parsed:
+            continue
+        prefix, digits = parsed.group(1), parsed.group(2)
+        prefix_chars = prefix
+        tail_letters = re.findall(r"[A-Z]+", prefix)[-1]
+        digit_re = "[" + re.escape(digits.translate(digit_map) + digits) + "]" + "{" + str(len(digits)) + "}"
+        suffix = r"[\s\-]?" + digit_re + r"(?![\w\u0900-\u097f])"
+        lead = r"(?<![\w\u0900-\u097f])"
+
+        def render_prefix(chars: str, transliterate: bool) -> str:
+            out: list[str] = []
+            for ch in chars:
+                if ch == "-":
+                    out.append(r"[\s\-]?")
+                elif transliterate:
+                    out.append(re.escape(_V2_LATIN_TO_DEVANAGARI_LETTER.get(ch, ch)))
+                else:
+                    out.append(re.escape(ch))
+            return "".join(out)
+
+        variants = {
+            render_prefix(prefix_chars, False),
+            render_prefix(prefix_chars.replace("-", ""), False),
+            re.escape(tail_letters),
+            render_prefix(prefix_chars, True),
+            render_prefix(prefix_chars.replace("-", ""), True),
+            re.escape("".join(_V2_LATIN_TO_DEVANAGARI_LETTER.get(ch, ch) for ch in tail_letters)),
+        }
+        patterns.append(re.compile(
+            lead + r"(?:" + "|".join(sorted(variants)) + r")" + suffix,
+            re.I,
+        ))
+    return patterns
+
+
+def _v2_mask_approved_designations(text: str, fact_packet: dict[str, Any]) -> str:
+    """Blank out only digit spans inside exact approved designation matches."""
+    masked = str(text or "")
+    for pattern in _v2_designation_matchers(fact_packet):
+        def _blank(match: re.Match[str]) -> str:
+            return re.sub(r"[0-9\u0966-\u096f]", " ", match.group(0))
+        masked = pattern.sub(_blank, masked)
+    return masked
+
+
 def _v2_has_unsupported_number_or_fact(script: str, fact_packet: dict[str, Any]) -> tuple[bool, list[str]]:
     """Deterministic anti-hallucination check for numbers/dates/unsupported quantities."""
     reasons: list[str] = []
-    text = str(script or "")
+    text = _v2_mask_approved_designations(script, fact_packet)
     normalized = text.translate(_DEVANAGARI_DIGITS)
     allowed = _v2_allowed_quantities(fact_packet)
     allowed_texts = _v2_allowed_quantity_texts(fact_packet)
@@ -4461,7 +4880,6 @@ _V2_BANNED_NEWSREADER_PHRASES = (
     "सफलतापूर्वक भेजा गया",
     "परिणामस्वरूप",
     "हवाई जहाज जैसी तकनीक",
-    "उपग्रह",
     "परीक्षण",
     "अनूठा",
 )
@@ -4599,12 +5017,14 @@ def v2_hard_failures(package: dict[str, Any], fact_packet: dict[str, Any]) -> li
             f"{V2_HARD_WORD_MIN}-{V2_HARD_WORD_MAX}"
         )
 
-    headline = str(package.get("hook_headline") or "").strip()
-    if not headline or sanitize_hook_headline(headline, fact_packet) != headline:
-        fail("hook_headline must be a 3–5 word Devanagari badge grounded in approved facts")
     hook_line = str(package.get("hook_line") or "").strip()
     if not hook_line and scene_texts:
         hook_line = " ".join(re.split(r"[।!?\n]", scene_texts[0], maxsplit=1)[0].split())
+    headline = str(package.get("hook_headline") or "").strip()
+    if not headline or sanitize_hook_headline(
+        headline, fact_packet, script_text=script
+    ) != headline:
+        fail("hook_headline must be a 3–5 word Devanagari badge grounded in approved facts")
     hook_line_words = [word for word in hook_line.split() if _DEVANAGARI_RE.search(word)]
     if not (V2_HOOK_LINE_MIN_WORDS <= len(hook_line_words) <= V2_HOOK_LINE_MAX_WORDS):
         fail(
@@ -4707,8 +5127,11 @@ def v2_hard_failures(package: dict[str, Any], fact_packet: dict[str, Any]) -> li
         fail("hook uses a banned generic opener")
     payoff = " ".join(scene_texts[-2:]) if len(scene_texts) >= 2 else full_text
     final_shot = scene_texts[-1].strip() if scene_texts else ""
+    final_words = [w for w in final_shot.split() if _DEVANAGARI_RE.search(w)]
     if "?" in final_shot and not _V2_BINARY_CTA_RE.search(final_shot):
-        fail("final shot ends on an unanswered question (use a crisp binary CTA instead)")
+        # Allow a short natural topic-specific CTA/question; reject long vague hooks.
+        if len(final_words) > 8:
+            fail("final shot ends on an unanswered question (vague; use a crisp CTA or verified payoff line)")
     if ("?" in hook or "?" in (script.split("।")[0] if "।" in script else script[:120])) and len(payoff.strip()) < 12:
         fail("hook is never answered by the payoff")
     return failures
@@ -4719,6 +5142,76 @@ def _validate_v2_package(package: dict[str, Any], fact_packet: dict[str, Any]) -
     if problems:
         raise ValueError("Invalid V2 package: " + "; ".join(problems))
     return package
+
+
+def _curated_three_fact_packet(fact_packet: Any) -> bool:
+    """True only for an explicitly marked curated story-bank 3-fact packet."""
+    if not isinstance(fact_packet, dict) or fact_packet.get("curated_three_fact") is not True:
+        return False
+    facts = fact_packet.get("facts") or []
+    return len(facts) == 3 and all(isinstance(f, dict) and f.get("statement") for f in facts)
+
+
+def _v2_repair_final_vague_question(
+    package: dict[str, Any], fact_packet: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Deterministic scene-6-only repair when a trailing vague '?' is the sole defect.
+
+    Drops the trailing unanswered question while keeping the verified payoff
+    line(s). Never rewrites scenes 1–5 and never returns an unvalidated package.
+    """
+    if not isinstance(package, dict):
+        return None
+    failures = v2_hard_failures(package, fact_packet)
+    if not failures or any(
+        "final shot ends on an unanswered question" not in str(item)
+        for item in failures
+    ):
+        return None
+    scenes = package.get("scenes")
+    if not isinstance(scenes, list) or len(scenes) != 6:
+        return None
+    last = scenes[5]
+    if not isinstance(last, dict):
+        return None
+    unsupported, _reasons = _v2_has_unsupported_number_or_fact(
+        str(package.get("script") or ""), fact_packet
+    )
+    if unsupported:
+        return None
+    word_count = _v2_script_word_count(package)
+    if not V2_HARD_WORD_MIN <= word_count <= V2_HARD_WORD_MAX:
+        return None
+    original = " ".join(str(last.get("text") or "").split())
+    parts = [part.strip() for part in re.split(r"(?<=[।!?])\s+|\n+", original) if part.strip()]
+    kept = [
+        part for part in parts
+        if "?" not in part or _V2_BINARY_CTA_RE.search(part)
+    ]
+    if not kept and parts:
+        # No preceding payoff sentence: trim the trailing question clause only.
+        head = re.split(r"\s*[?]", parts[-1], 1)[0].strip()
+        head = re.sub(r"[,:]?\s*(?:क्या|क्या आपने|क्या तुमने|सच या)[^।!?]*$", "", head).strip()
+        if head:
+            kept = [head.rstrip(", :") + "।"]
+    if not kept:
+        return None
+    new_text = " ".join(kept)
+    if new_text == original:
+        return None
+    fixed = dict(package)
+    fixed_scenes = [dict(scene) if isinstance(scene, dict) else scene for scene in scenes]
+    fixed_scenes[5]["text"] = new_text
+    fixed["scenes"] = fixed_scenes
+    fixed["script"] = " ".join(
+        str(scene.get("text") or "") for scene in fixed_scenes if isinstance(scene, dict)
+    )
+    fixed["number_math_overlay"] = _v2_number_math_overlay(fixed, fact_packet)
+    fixed["final_shot_repaired"] = "dropped_trailing_vague_question"
+    try:
+        return _validate_v2_package(fixed, fact_packet)
+    except ValueError:
+        return None
 
 
 def _v2_script_word_count(package: dict[str, Any]) -> int:
@@ -4777,7 +5270,7 @@ def _v2_number_math_overlay(
 _V2_WORD_REPAIR_SYSTEM_PROMPT = """You are a Hindi copy editor for Klipr.
 Return STRICT JSON only: {"texts":["...","...","...","...","...","..."]}.
 Rewrite the six supplied Devanagari Hindi scene texts so the total is 48–60 Devanagari words (target ~54, 8–10 per shot, safety margin inside 46-62, ~19–24s spoken). Keep the same story order, the same facts, every supported month/date/year and the opening anomaly.
-Line 1 of shot 1 must be 7–11 punchy spoken Hindi words stating the shocking anomaly/conflict directly (no location preamble, no vague question). End on a concrete payoff followed by a crisp binary comment question ("हाँ या ना?" / "सच या झूठ?").
+Line 1 of shot 1 must be 7–11 punchy spoken Hindi words stating the shocking anomaly/conflict directly (no location preamble, no vague question). End on a concrete payoff followed by a crisp verified payoff/consequence line (or a short natural topic-specific CTA question when it fits).
 Do NOT introduce any new number, rupee amount, date, or Hindi number word that is not listed in allowed_quantities. Trim/replace phrasing instead of expanding.
 Each text must be pure spoken bolchal Hindi only: short punchy lines, no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Avoid newsreader/cliché phrases. Never repeat the same phrase in adjacent lines. Follow any story-specific rules supplied in the fact packet section only when they apply to THIS story."""
 
@@ -4788,8 +5281,9 @@ Rewrite ONLY the six supplied Devanagari Hindi scene texts. Fix ONLY the flagged
 Do NOT introduce any new number, rupee amount, date, or Hindi number word that is not listed in allowed_quantities. Trim/replace phrasing instead of expanding — keep total spoken Devanagari words between 48 and 60 (safety margin inside 46-62, ~19–24s).
 Use punchy 5–9 word lines where natural. Prefer spoken words like "सैटेलाइट", "टेस्ट", "सिग्नल", "लॉन्च", "दिक्कत", "पता चला" when context fits.
 BANNED: "अंतरिक्ष के इस आधुनिक युग में", "शक्तिशाली रॉकेट द्वारा", "सफलतापूर्वक भेजा गया", "परिणामस्वरूप", "द्वारा ... किया गया".
+NEVER add or demand a new percentage, statistic, count, cost, or quantity outside allowed_quantities; IGNORE any reviewer suggestion to invent one (e.g. "cut time by X%"). Keep total spoken Devanagari words 48–60 (hard margin 46–62).
 Follow any story-specific rules supplied in the fact packet section only when they apply to THIS story. Never repeat the same phrase in adjacent lines.
-Each text must be pure spoken Hindi only: no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Line 1 of shot 1 must be 7–11 punchy words stating the anomaly directly — never open with "क्या आप जानते हैं", "क्या आपने कभी सोचा है", "दोस्तों", "एक ऐसा अनोखा इलाका है" or a vague philosophical question. End with a concrete payoff using only an allowed quantity from the fact packet (never invent), followed by a crisp binary comment question ("हाँ या ना?" / "सच या झूठ?")."""
+Each text must be pure spoken Hindi only: no claim IDs, no brackets, no [claims:...] annotations, no English, no romanization. Line 1 of shot 1 must be 7–11 punchy words stating the anomaly directly — never open with "क्या आप जानते हैं", "क्या आपने कभी सोचा है", "दोस्तों", "एक ऐसा अनोखा इलाका है" or a vague philosophical question. End with a concrete payoff using only an allowed quantity from the fact packet (never invent), then a crisp verified payoff/consequence line (or a short natural topic-specific CTA question when it fits)."""
 
 
 def _v2_repair_texts(
@@ -4812,26 +5306,11 @@ def _v2_repair_texts(
         )
         + "\n\n"
         + _v2_fact_text(fact_packet or package.get("fact_packet") or {})
-        + "\n\nReturn only the corrected six texts as JSON. Total 48-60 words (target ~54, safety margin inside 46-62, ~19-24s). Line 1 of shot 1 must be 7-11 punchy words stating the anomaly directly (no preamble). Preserve every supported date/month/year and allowed quantity exactly; introduce no new number, month, date, year, entity, mechanism or causal claim. Do NOT introduce any new number, rupee amount, date, or Hindi number word that is not listed in allowed_quantities. Trim/replace phrasing instead of expanding. End with a concrete payoff using only an allowed quantity from the fact packet, then a crisp binary comment question ('हाँ या ना?' / 'सच या झूठ?')."
+        + "\n\nReturn only the corrected six texts as JSON. Total 48-60 words (target ~54, safety margin inside 46-62, ~19-24s). Line 1 of shot 1 must be 7-11 punchy words stating the anomaly directly (no preamble). Preserve every supported date/month/year and allowed quantity exactly; introduce no new number, month, date, year, entity, mechanism or causal claim. Do NOT introduce any new number, rupee amount, date, or Hindi number word that is not listed in allowed_quantities. IGNORE any reviewer suggestion to add a percentage, statistic, count, or number outside allowed_quantities (e.g. 'cut delivery time by X%'); use a concrete non-numeric payoff grounded in the approved claims instead. Trim/replace phrasing instead of expanding. End with a concrete payoff using only an allowed quantity from the fact packet, then a crisp verified payoff/consequence line (or a short natural topic-specific CTA question when it fits)."
     )
-    data: dict[str, Any] | None = None
-    if _clean_value(getattr(config, "gemini_api_key", "")):
-        try:
-            data = _gemini_native_json(_V2_QA_REPAIR_SYSTEM_PROMPT, prompt, config)
-        except Exception as exc:
-            log.warning("V2 QA text repair on Gemini failed (%s)", exc)
-    if data is None and _clean_value(getattr(config, "groq_api_key", "")):
-        try:
-            data = _groq_v2_chat(
-                [
-                    {"role": "system", "content": _V2_QA_REPAIR_SYSTEM_PROMPT},
-                    {"role": "user", "content": prompt},
-                ],
-                config,
-                max_tokens=1800,
-            )
-        except Exception as exc:
-            log.warning("V2 QA text repair on Groq failed (%s)", exc)
+    data, _model = _v2_failover_json(
+        _V2_QA_REPAIR_SYSTEM_PROMPT, prompt, config, max_tokens=1800
+    )
     if not isinstance(data, dict) or not isinstance(data.get("texts"), list):
         raise RuntimeError("V2 QA text repair returned no texts")
     texts = [" ".join(str(value or "").split()) for value in data["texts"][:6]]
@@ -4871,7 +5350,7 @@ def _v2_repair_word_count(
         + "\n\n"
         + _v2_fact_text(fp)
         + "\n\nEach returned text must be ~9 Devanagari words (total 48–60, target ~54, ~19–24s spoken). "
-        "Line 1 of shot 1 must be 7–11 punchy words stating the anomaly directly; close with a crisp binary comment question ('हाँ या ना?'). "
+        "Line 1 of shot 1 must be 7–11 punchy words stating the anomaly directly; close with a crisp verified payoff/consequence line (or short natural CTA question). "
         "Keep the meaning and claim IDs unchanged. Return only the JSON object. "
         "Do NOT introduce any new number, rupee amount, date, or Hindi number word that is not listed in allowed_quantities. "
         "Trim/replace phrasing instead of expanding — keep total spoken Devanagari words between 48 and 60 (safety margin inside 46-62)."
@@ -4879,24 +5358,9 @@ def _v2_repair_word_count(
     if feedback:
         prompt += "\nStrict QA also said: " + truncate(str(feedback), 500)
 
-    data: dict[str, Any] | None = None
-    if _clean_value(getattr(config, "gemini_api_key", "")):
-        try:
-            data = _gemini_native_json(_V2_WORD_REPAIR_SYSTEM_PROMPT, prompt, config)
-        except Exception as exc:
-            log.warning("V2 word-count repair on Gemini failed (%s)", exc)
-    if data is None and _clean_value(getattr(config, "groq_api_key", "")):
-        try:
-            data = _groq_v2_chat(
-                [
-                    {"role": "system", "content": _V2_WORD_REPAIR_SYSTEM_PROMPT},
-                    {"role": "user", "content": prompt},
-                ],
-                config,
-                max_tokens=1800,
-            )
-        except Exception as exc:
-            log.warning("V2 word-count repair on Groq failed (%s)", exc)
+    data, _model = _v2_failover_json(
+        _V2_WORD_REPAIR_SYSTEM_PROMPT, prompt, config, max_tokens=1800
+    )
     if not isinstance(data, dict) or not isinstance(data.get("texts"), list):
         raise RuntimeError("V2 word-count repair returned no texts")
 
@@ -4950,41 +5414,9 @@ def generate_v2_package(
         prompt = _v2_writer_prompt(
             idea, fact_packet, niche or "general", brain_context, writer_feedback
         )
-        data: dict[str, Any] | None = None
-        model = ""
-        failures: list[str] = []
-        if _clean_value(getattr(config, "gemini_api_key", "")):
-            try:
-                data = _gemini_native_json(V2_WRITER_SYSTEM_PROMPT, prompt, config)
-                model = V2_WRITER_MODEL
-            except Exception as exc:
-                failures.append(f"Gemini writer failed: {exc}")
-                log.warning("V2 Gemini writer failed (%s) — trying approved Groq writer", exc)
-        else:
-            failures.append("Gemini writer unavailable (no key)")
-
-        if data is None:
-            if not _clean_value(getattr(config, "groq_api_key", "")):
-                raise RuntimeError(
-                    "V2 writer unavailable: no approved script writer configured — "
-                    + " | ".join(failures)
-                )
-            try:
-                data = _groq_v2_chat(
-                    [
-                        {"role": "system", "content": V2_WRITER_SYSTEM_PROMPT},
-                        {"role": "user", "content": prompt},
-                    ],
-                    config,
-                    model=V2_REVIEWER_MODEL,
-                    max_tokens=2400,
-                )
-                model = V2_REVIEWER_MODEL
-            except Exception as exc:
-                raise RuntimeError(
-                    f"V2 writer unavailable: Gemini and approved Groq writer both failed ({exc})"
-                ) from exc
-        return data, model
+        return _v2_failover_json(
+            V2_WRITER_SYSTEM_PROMPT, prompt, config, max_tokens=2400
+        )
 
     data, writer_model = write(feedback)
     package = _v2_normalize(data, idea, fact_packet)
@@ -4992,6 +5424,10 @@ def generate_v2_package(
     try:
         return _validate_v2_package(package, fact_packet)
     except ValueError as exc:
+        repaired_question = _v2_repair_final_vague_question(package, fact_packet)
+        if repaired_question is not None:
+            log.warning("V2 repaired trailing vague question on scene 6 only")
+            return repaired_question
         if "word count" not in str(exc):
             raise
         count = _v2_script_word_count(package)
@@ -5006,7 +5442,15 @@ def generate_v2_package(
         combined = f"{truncate(str(feedback), 600)} {repair}" if feedback else repair
         package = _v2_repair_word_count(package, config, combined, fact_packet)
         package["writer_model"] = writer_model
-        return _validate_v2_package(package, fact_packet)
+        try:
+            return _validate_v2_package(package, fact_packet)
+        except ValueError:
+            repaired_question = _v2_repair_final_vague_question(package, fact_packet)
+            if repaired_question is not None:
+                repaired_question["writer_model"] = writer_model
+                log.warning("V2 repaired trailing vague question on scene 6 only")
+                return repaired_question
+            raise
 
 
 def _v2_qa_pending() -> dict[str, Any]:
@@ -5079,6 +5523,17 @@ def _v2_qa_prompt(package: dict[str, Any], fact_packet: dict[str, Any]) -> str:
     )
 
 
+def _v2_qa_failover_or_pending(
+    messages: list[dict[str, str]], config: Config
+) -> tuple[dict[str, Any], str, str] | dict[str, Any]:
+    """Last-resort QA failover to env-gated providers, else ``qa_pending``."""
+    optional = _v2_optional_provider_failover(messages, config, max_tokens=1800)
+    if optional is not None:
+        data, model, mode = optional
+        return data, model, mode
+    return _v2_qa_pending()
+
+
 def score_v2_quality(
     package: dict[str, Any], fact_packet: dict[str, Any], config: Config = CFG
 ) -> dict[str, Any]:
@@ -5134,11 +5589,17 @@ def score_v2_quality(
                 qa_mode = "cloudflare_backup"
             except Exception as exc:
                 log.warning("V2 Cloudflare QA backup failed after Groq parse error (%s)", exc)
-                return _v2_qa_pending()
+                fallback = _v2_qa_failover_or_pending(messages, config)
+                if isinstance(fallback, dict):
+                    return fallback
+                data, reviewer_model, qa_mode = fallback
     else:
         # The backup is allowed only after an actual Groq 429/503, not when
         # Groq was never configured in the first place.
-        return _v2_qa_pending()
+        fallback = _v2_qa_failover_or_pending(messages, config)
+        if isinstance(fallback, dict):
+            return fallback
+        data, reviewer_model, qa_mode = fallback
 
     if data is None:
         try:
@@ -5147,7 +5608,10 @@ def score_v2_quality(
             qa_mode = "cloudflare_backup"
         except Exception as exc:
             log.warning("V2 Cloudflare QA backup failed (%s)", exc)
-            return _v2_qa_pending()
+            fallback = _v2_qa_failover_or_pending(messages, config)
+            if isinstance(fallback, dict):
+                return fallback
+            data, reviewer_model, qa_mode = fallback
 
     if not isinstance(data.get("hard_failures"), list):
         return _v2_qa_pending()
@@ -5246,7 +5710,16 @@ def score_v2_quality(
         and not chart_ui_visual
         and not hard
     )
-    min_total = 75 if grounded_allowance else 80
+    # Curated 3-fact story-bank rows: weak conflict/payoff (60-79) is a warning
+    # in metadata, never a silent skip. Grounding <20 or any unsupported
+    # number/fact or other hard failure still blocks.
+    curated_relaxed = (
+        _curated_three_fact_packet(fact_packet)
+        and grounding >= 20
+        and not has_unsupported_number_or_fact
+        and not hard
+    )
+    min_total = 60 if curated_relaxed else (75 if grounded_allowance else 80)
     passed = (
         total >= min_total
         and grounding >= 20
@@ -5257,9 +5730,15 @@ def score_v2_quality(
         and not hard
     )
     if passed and total < 80:
-        qa_warnings.append(
-            f"cleanly grounded 25/25 script accepted under the 75/100 grounded allowance (score {total}/100)"
-        )
+        if curated_relaxed:
+            qa_warnings.append(
+                f"curated 3-fact story accepted with weak conflict/payoff at {total}/100 "
+                f"(grounding {grounding}/25; logged warning, not a skip)"
+            )
+        else:
+            qa_warnings.append(
+                f"cleanly grounded 25/25 script accepted under the 75/100 grounded allowance (score {total}/100)"
+            )
     reason = " ".join(str(data.get("reason") or data.get("feedback") or "").split())
     reason = reason or "Independent QA review completed"
     issues = [str(x) for x in (data.get("hard_failures") or []) if str(x).strip()]

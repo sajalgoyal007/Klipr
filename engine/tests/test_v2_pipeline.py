@@ -950,7 +950,7 @@ class V2Tests(unittest.TestCase):
         response = Mock(status_code=200)
         response.json.return_value = body
         script = "आदित्य एलवन सूरज के पास L1 बिंदु पर तैनात है और सौर तूफानों का अध्ययन करता है।"
-        cfg = replace(CFG, gemini_api_key="test-only", v2_stage_cache_enabled=True)
+        cfg = replace(CFG, gemini_api_key="test-only", sarvam_api_key="", v2_stage_cache_enabled=True)
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             with patch.object(v2_audio.requests, "post", return_value=response) as post:
