@@ -170,7 +170,15 @@ def build_upload_metadata(
     from api_server import _is_v2_draft
 
     v2 = bool(is_v2 if is_v2 is not None else (allow_v2 or _is_v2_draft(draft)))
-    clean = build_youtube_metadata(draft)
+    # Defense for legacy stored drafts: never let spaced hashtag strings such
+    # as "#assam birds" or "#ghatna anokhi" reach the upload payload.
+    safe_draft = dict(draft)
+    if isinstance(draft.get("tags"), list):
+        safe_draft["tags"] = [
+            tag for tag in draft["tags"]
+            if not (str(tag or "").lstrip().startswith("#") and any(c.isspace() for c in str(tag)))
+        ]
+    clean = build_youtube_metadata(safe_draft)
     status: dict[str, Any] = {
         "privacyStatus": "public",
         "selfDeclaredMadeForKids": False,

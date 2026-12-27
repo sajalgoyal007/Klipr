@@ -230,6 +230,15 @@ def _topic_hashtags(english_entity: str, fact_text: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def _hashtag_base_word(token: str) -> str:
+    """Extract the leading base word of a CamelCase hashtag for dedup."""
+    words = re.findall(r"[A-Z]+(?=[A-Z][a-z]|$)|[A-Z]?[a-z0-9]+", str(token or ""))
+    base = (words[0] if words else str(token or "")).lower()
+    if len(base) > 3 and base.endswith("s") and not base.endswith("ss"):
+        base = base[:-1]
+    return base
+
+
 def build_hashtags(
     raw_tags: Any,
     *,
@@ -239,29 +248,80 @@ def build_hashtags(
     min_count: int = MIN_HASHTAGS,
     max_count: int = MAX_HASHTAGS,
 ) -> list[str]:
-    """Return 3-5 clean relevant hashtags with #Shorts first and no spam."""
+    """Return 3-5 clean single-token relevant hashtags with #Shorts first."""
     seed: list[str] = ["#Shorts"]
+    seen_bases = {_hashtag_base_word("#Shorts")}
     # Broad niche first (1-2), then exact-topic hashtags, then any clean single
-    # hashtag the writer supplied. Multi-word backend tags never become hashtags.
+    # hashtag the writer supplied. Multi-word tags never become hashtags.
     for tag in _broad_niche_tags(f"{english_entity} {fact_text}", niche):
-        if tag not in seed:
+        base = _hashtag_base_word(tag.lstrip("#"))
+        if tag not in seed and (not base or base not in seen_bases):
             seed.append(tag)
+            if base:
+                seen_bases.add(base)
     for tag in _topic_hashtags(english_entity, fact_text):
-        if tag not in seed:
+        base = _hashtag_base_word(tag.lstrip("#"))
+        if tag not in seed and (not base or base not in seen_bases):
             seed.append(tag)
+            if base:
+                seen_bases.add(base)
     for raw in (raw_tags or []):
-        if " " in str(raw):
+        if " " in str(raw) or "\t" in str(raw) or "\n" in str(raw):
             continue
         tag = _normalize_hashtag(raw)
-        if tag and tag not in seed:
+        base = _hashtag_base_word(tag.lstrip("#")) if tag else ""
+        if tag and tag not in seed and (not base or base not in seen_bases):
             seed.append(tag)
+            if base:
+                seen_bases.add(base)
     for tag in ("#HindiShorts", "#HistoryFacts", "#InterestingFacts"):
-        if tag not in seed:
+        base = _hashtag_base_word(tag.lstrip("#"))
+        if tag not in seed and base not in seen_bases:
             seed.append(tag)
+            seen_bases.add(base)
     out = seed[:max(1, min(max_count, len(seed)))]
     while len(out) < min_count:
-        out.append("#Shorts" if "#Shorts" not in out else "#HindiShorts")
+        for fallback in ("#Shorts", "#HindiShorts", "#HistoryFacts", "#InterestingFacts"):
+            if fallback not in out:
+                out.append(fallback)
+                break
+        else:
+            break
     return out[:max_count]
+
+
+def public_hashtag_tokens(
+    hashtags: Any,
+    *,
+    min_count: int = MIN_HASHTAGS,
+    max_count: int = MAX_HASHTAGS,
+) -> list[str]:
+    """Return 3-5 clean single-token lowercase hashtag words (no '#', no spaces).
+
+    Used for public-facing ``drafts.tags`` chips so neither the dashboard nor
+    any downstream consumer displays ``#assam birds`` / ``#ghatna anokhi``.
+    """
+    tokens: list[str] = []
+    seen_bases: set[str] = set()
+    for raw in (hashtags or []):
+        token = re.sub(r"[^A-Za-z0-9]", "", str(raw or "").lstrip("#"))
+        if not token or _is_banned_tag(token.lower()):
+            continue
+        base = _hashtag_base_word(token)
+        if base in seen_bases:
+            continue
+        seen_bases.add(base)
+        tokens.append(token.lower())
+        if len(tokens) >= max_count:
+            break
+    while len(tokens) < min_count:
+        for fallback in ("shorts", "hindishorts", "historyfacts", "interestingfacts"):
+            if fallback not in tokens:
+                tokens.append(fallback)
+                break
+        else:
+            break
+    return tokens[:max_count]
 
 
 def _source_reference(fact_packet: Any) -> str:

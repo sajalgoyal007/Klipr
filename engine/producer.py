@@ -373,11 +373,23 @@ def _v2_metadata(
 V2_HARD_QA_MIN_SCORE = 80
 V2_GROUNDED_QA_MIN_SCORE = 75
 V2_CURATED_THREE_FACT_MIN_SCORE = 60
+V2_AUTO_PUBLISH_MIN_SCORE = 75
+V2_AUTO_PUBLISH_PAYOFF_MIN = 9
 V2_MIN_DURATION_SECONDS = 12
 V2_MAX_DURATION_SECONDS = 58
 _V2_CONTROLLER_CHECKS = (
     "audio_ok", "captions_ok", "visuals_ok", "duration_ok", "size_ok",
 )
+
+
+def _v2_payoff_verified(metadata: dict[str, Any], breakdown: dict[str, Any]) -> bool:
+    """Confirm an explicit payoff pass on low-score curated scripts."""
+    if metadata.get("payoff_check_passed") is True:
+        return True
+    try:
+        return int(breakdown.get("payoff") or 0) >= V2_AUTO_PUBLISH_PAYOFF_MIN
+    except (TypeError, ValueError):
+        return False
 
 
 def v2_hard_qa_verified(metadata: dict[str, Any]) -> bool:
@@ -386,7 +398,8 @@ def v2_hard_qa_verified(metadata: dict[str, Any]) -> bool:
     Non-blocking ``qa_warnings`` (e.g. "weak incident", "75/100 grounded
     allowance") and optional/non-critical controller check keys never gate
     auto-publish. Hard failures, unsupported facts/numbers and failed core
-    media checks always do.
+    media checks always do. Curated 60-79 drafts still render into review
+    drafts, but auto-publish requires >=75 or an explicit payoff pass.
     """
     metadata = metadata if isinstance(metadata, dict) else {}
     checks = metadata.get("controller_checks")
@@ -396,7 +409,11 @@ def v2_hard_qa_verified(metadata: dict[str, Any]) -> bool:
     score = int(metadata.get("qa_score") or 0)
     grounding = int(breakdown.get("factual_grounding") or 0)
     if metadata.get("curated_three_fact") is True and grounding >= 20:
-        min_score = V2_CURATED_THREE_FACT_MIN_SCORE
+        # _v2_qa_gate_passed still accepts 60-79 for review rendering; holding
+        # low-payoff scripts here prevents posting a cliffhanger with no answer.
+        # Auto-publish requires a real score floor AND an explicit payoff pass.
+        auto_publish_ok = score >= V2_AUTO_PUBLISH_MIN_SCORE and _v2_payoff_verified(metadata, breakdown)
+        min_score = V2_CURATED_THREE_FACT_MIN_SCORE if auto_publish_ok else max(V2_HARD_QA_MIN_SCORE, score + 1)
     else:
         min_score = (
             V2_GROUNDED_QA_MIN_SCORE
@@ -826,7 +843,7 @@ class Producer:
         shutil.copy2(reel["path"], archive)
 
         draft_status = "review" if verdict["passed"] else "rejected"
-        from youtube_metadata import build_youtube_metadata
+        from youtube_metadata import build_youtube_metadata, public_hashtag_tokens
         clean = build_youtube_metadata({
             "title": package.get("title") or idea.get("title"),
             "description": package.get("description") or "",
@@ -837,7 +854,7 @@ class Producer:
             "idea_id": idea_id,
             "title": clean["title"],
             "description": clean["description"],
-            "tags": clean["tags"],
+            "tags": public_hashtag_tokens(clean["hashtags"]),
             "script": script,
             "video_url": video_url,
             "status": draft_status,

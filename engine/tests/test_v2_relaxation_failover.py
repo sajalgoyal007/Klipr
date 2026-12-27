@@ -170,7 +170,8 @@ class V2RelaxationFailoverTests(unittest.TestCase):
             "qa_breakdown": {"factual_grounding": 22},
             "controller_checks": {k: True for k in producer._V2_CONTROLLER_CHECKS},
         }
-        self.assertTrue(producer.v2_hard_qa_verified(meta_for_publish))
+        # 68/100 with payoff 2/15 still renders into review, but must NOT auto-publish.
+        self.assertFalse(producer.v2_hard_qa_verified(meta_for_publish))
 
         # Grounding <20/25 and unsupported numbers/facts still hard-block.
         low_grounding = _review(
